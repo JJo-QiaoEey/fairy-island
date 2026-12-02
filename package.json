@@ -1,0 +1,19 @@
+{
+  "name": "fairy-island",
+  "productName": "Fairy Island",
+  "version": "1.0.0",
+  "description": "Fairy Ⅲ 灵动岛 · Windows 桌面任务栏替代",
+  "main": "main.js",
+  "author": "Fairy Island",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron . --dev",
+    "start:safe": "electron . --dev --no-hide-taskbar",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  }
+}

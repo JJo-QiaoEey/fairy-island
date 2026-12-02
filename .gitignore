@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+*.log
+*.zip
+page.png
+_*
+.DS_Store
+Thumbs.db
+.vscode/
+out/
+build/
