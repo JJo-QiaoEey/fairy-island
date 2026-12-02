@@ -9,6 +9,8 @@
 
 > 本项目是个人桌面美化工具。Fairy / 《绝区零》角色与商标归米哈游（miHoYo）所有；本工具不包含游戏本体、语音模型或官方素材，非官方、非商业。
 
+GitHub 仓库：<https://github.com/JJo-QiaoEey/fairy-island>
+
 ## 直接运行
 
 1. 解压 `FairyIsland-win32-x64.zip`（或使用打包目录）。
