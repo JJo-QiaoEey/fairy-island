@@ -459,6 +459,13 @@ internal static class Program
             if (AnyTaskbarVisible()) HideTaskbars();
             return;
         }
+        if (TaskbarContextActive())
+        {
+            // The shell can animate/hide the bar again when Start opens.
+            // Re-assert it while the Start menu is active.
+            if (!AnyTaskbarVisible()) ShowTaskbars();
+            return;
+        }
         if (Environment.TickCount - taskbarShownAt < 2200) return;
         if (!TaskbarContextActive())
         {
@@ -588,10 +595,16 @@ internal static class Program
     private static void HideTaskbars()
     {
         SetTaskbars(false);
+        // Re-enable auto-hide only after hiding, so the next Win reveal can
+        // temporarily turn it off and keep the taskbar visible with Start.
+        SetAutoHide(true);
     }
 
     private static void ShowTaskbars()
     {
+        // While Start is open, auto-hide can hide the bar again before the
+        // Start menu finishes animating. Temporarily pin it visible.
+        SetAutoHide(false);
         SetTaskbars(true);
     }
 

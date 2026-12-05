@@ -18,7 +18,7 @@ const { VoiceEngine } = require('./lib/voice');
 const { ReminderLibrary } = require('./lib/reminders');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;

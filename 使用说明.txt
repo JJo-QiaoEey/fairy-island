@@ -1,4 +1,4 @@
-Fairy Ⅲ 灵动岛 v1.3.1
+Fairy Ⅲ 灵动岛 v1.3.2
 ================
 
 1. 双击 FairyIsland.exe 运行。
