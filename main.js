@@ -18,7 +18,7 @@ const { VoiceEngine } = require('./lib/voice');
 const { ReminderLibrary } = require('./lib/reminders');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -1510,6 +1510,32 @@ async function underlayForegroundInfo() {
   }
 }
 
+async function fullscreenWindowInfo() {
+  try {
+    const windows = await runHelper(['windows'], 3000);
+    if (!Array.isArray(windows)) return null;
+    const match = windows.find((item) => item && item.fullscreen && item.process
+      && !/fairyisland/i.test(String(item.process)));
+    return match ? {
+      ok: true,
+      hwnd: match.hwnd,
+      title: String(match.title || ''),
+      process: String(match.process || ''),
+      source: 'fullscreen',
+    } : null;
+  } catch {
+    return null;
+  }
+}
+
+function weakForeground(info) {
+  if (!info) return true;
+  const process = String(info.process || '');
+  const title = String(info.title || '');
+  return /fairyisland|explorer|notepad|applicationframehost|textinput/i.test(process)
+    || /手写|记事本|Ink|Program Manager|Windows Input Experience/i.test(title);
+}
+
 async function pageContextFor(info) {
   if (!info || !info.hwnd) return null;
   if (!/msedge|chrome|brave|firefox/i.test(String(info.process || ''))) return null;
@@ -1607,6 +1633,10 @@ async function readForegroundFresh() {
       || /^(explorer|desktop|program manager|searchhost|startmenuexperiencehost)$/i.test(String(info.process || ''))) {
       info = await underlayForegroundInfo();
     }
+    if (weakForeground(info)) {
+      const fullscreen = await fullscreenWindowInfo();
+      if (fullscreen) info = fullscreen;
+    }
     return info;
   } finally {
     try { win.showInactive(); } catch {}
@@ -1627,7 +1657,11 @@ async function seriousTick(manual = false) {
       send('interaction:state', getInteractionState());
       return;
     }
-    const info = manual ? await readForegroundFresh() : await currentForegroundInfo();
+    let info = manual ? await readForegroundFresh() : await currentForegroundInfo();
+    if (weakForeground(info)) {
+      const fullscreen = await fullscreenWindowInfo();
+      if (fullscreen) info = fullscreen;
+    }
     if (!info) {
       seriousLastState = 'away';
       seriousLastForeground = null;

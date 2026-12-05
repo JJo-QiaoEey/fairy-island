@@ -148,6 +148,15 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
 
@@ -764,8 +773,21 @@ internal static class Program
                 try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
                 if (process.StartsWith("FairyIsland", StringComparison.OrdinalIgnoreCase)) return true;
                 if (items.Count >= 24) return false;
+                bool fullscreen = false;
+                try
+                {
+                    RECT rect;
+                    if (GetWindowRect(hwnd, out rect))
+                    {
+                        int screenWidth = GetSystemMetrics(0);
+                        int screenHeight = GetSystemMetrics(1);
+                        fullscreen = rect.right - rect.left >= screenWidth * 0.9
+                            && rect.bottom - rect.top >= screenHeight * 0.9;
+                    }
+                }
+                catch { }
                 items.Add("{\"hwnd\":\"" + hwnd.ToInt64() + "\",\"title\":" + Quote(text)
-                    + ",\"process\":" + Quote(process) + "}");
+                    + ",\"process\":" + Quote(process) + ",\"fullscreen\":" + (fullscreen ? "true" : "false") + "}");
             }
             catch { }
             return true;
@@ -802,10 +824,17 @@ internal static class Program
 
     private static string ForegroundJson()
     {
+        IntPtr native = GetForegroundWindow();
+        if (native != IntPtr.Zero && IsWindowVisible(native) && !IsCloaked(native))
+        {
+            string nativeJson = WindowInfoJson(native, "native");
+            if (nativeJson != null) return nativeJson;
+        }
+
         try
         {
-            // UI Automation follows the active virtual desktop; GetForegroundWindow
-            // alone can keep returning the previous desktop's window.
+            // UI Automation is the fallback for virtual desktops where the
+            // native foreground handle belongs to a cloaked/background window.
             AutomationElement focused = AutomationElement.FocusedElement;
             AutomationElement node = focused;
             AutomationElement top = null;
@@ -816,29 +845,63 @@ internal static class Program
             }
             if (top != null)
             {
-                int hwndValue = top.Current.NativeWindowHandle;
-                uint pid = (uint)top.Current.ProcessId;
-                string process = "";
-                try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
-                return "{\"ok\":true,\"hwnd\":\"" + hwndValue + "\",\"title\":" + Quote(string.IsNullOrEmpty(top.Current.Name) ? "" : top.Current.Name.Trim())
-                    + ",\"process\":" + Quote(process) + "}";
+                IntPtr hwnd = new IntPtr(top.Current.NativeWindowHandle);
+                if (hwnd != IntPtr.Zero)
+                {
+                    string uiaJson = WindowInfoJson(hwnd, "uia", top.Current.Name);
+                    if (uiaJson != null) return uiaJson;
+                }
             }
         }
         catch { }
 
         AttachInputDesktop();
-        IntPtr hwnd = GetForegroundWindow();
-        if (hwnd == IntPtr.Zero)
-            return "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\"}";
+        native = GetForegroundWindow();
+        if (native == IntPtr.Zero)
+            return "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\",\"source\":\"none\"}";
+        return WindowInfoJson(native, "fallback") ?? "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\",\"source\":\"none\"}";
+    }
+
+    private static bool IsCloaked(IntPtr hwnd)
+    {
+        try
+        {
+            int cloaked = 0;
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int));
+            return cloaked != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string WindowInfoJson(IntPtr hwnd, string source, string knownTitle = null)
+    {
+        if (hwnd == IntPtr.Zero) return null;
         int len = GetWindowTextLength(hwnd);
         StringBuilder title = new StringBuilder(Math.Max(len + 2, 2));
         GetWindowText(hwnd, title, title.Capacity);
-        uint pidFallback;
-        GetWindowThreadProcessId(hwnd, out pidFallback);
-        string processFallback = "";
-        try { processFallback = Process.GetProcessById((int)pidFallback).ProcessName; } catch { }
-        return "{\"ok\":true,\"hwnd\":\"" + hwnd.ToInt64() + "\",\"title\":" + Quote(title.ToString().Trim())
-            + ",\"process\":" + Quote(processFallback) + "}";
+        string text = knownTitle != null ? knownTitle.Trim() : title.ToString().Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            IntPtr root = GetAncestor(hwnd, 2);
+            if (root != IntPtr.Zero)
+            {
+                int rootLen = GetWindowTextLength(root);
+                StringBuilder rootTitle = new StringBuilder(Math.Max(rootLen + 2, 2));
+                GetWindowText(root, rootTitle, rootTitle.Capacity);
+                text = rootTitle.ToString().Trim();
+                if (text.Length > 0) hwnd = root;
+            }
+        }
+        if (string.IsNullOrEmpty(text)) return null;
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        string process = "";
+        try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        return "{\"ok\":true,\"hwnd\":\"" + hwnd.ToInt64() + "\",\"title\":" + Quote(text)
+            + ",\"process\":" + Quote(process) + ",\"source\":" + Quote(source) + "}";
     }
 
     private static string UnderlayJson()
