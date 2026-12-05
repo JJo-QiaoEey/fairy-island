@@ -25,6 +25,9 @@ contextBridge.exposeInMainWorld('fairy', {
   setMode: (mode) => ipcRenderer.send('window:mode', String(mode)),
   showWindow: () => ipcRenderer.send('window:show'),
   focusWindow: () => ipcRenderer.send('window:focus'),
+  dragStart: () => ipcRenderer.send('window:drag-start'),
+  dragMove: (dx, dy) => ipcRenderer.send('window:drag-move', { dx: Number(dx) || 0, dy: Number(dy) || 0 }),
+  dragEnd: () => ipcRenderer.send('window:drag-end'),
   on(channel, callback) {
     if (!EVENTS.has(channel) || typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload);

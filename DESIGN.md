@@ -54,6 +54,11 @@
   - `store.js`：`profile.json` / `memos.json` / `interactions.json` 的本地读写与校验；
   - `persona.js`：Fairy 语气系统提示、原创模板库、事实上下文、80 字输出截断；
   - `ai.js`：DeepSeek Key 的 DPAPI 加密、`net.fetch` 调用、测试连接、错误分类。
+- **渲染层 UI**：
+  - 常驻态约 132×34，24px Fairy 眼徽 + 时间；左侧拖动点通过 IPC 自定义移动窗口，点击时间直接展开；
+  - 展开态 800×660；AI 页顶部箭头进入“用户画像”“备忘录”独立页面；
+  - 透明窗口外不使用黑色 box-shadow，仅保留低强度强调色光晕与内侧高光，避免“黑雾”；
+  - 互动气泡 400×100，8–10 秒自动收起，不抢焦点。
 - **C# Win32 守卫**（`native/FairyIsland.Shell.cs`）：
   - 自动隐藏 + `ShowWindow(SW_HIDE)` 任务栏；
   - `WH_KEYBOARD_LL` 识别单独 Win，组合键放行；

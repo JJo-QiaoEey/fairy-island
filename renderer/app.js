@@ -108,6 +108,7 @@ let island;
 let toast;
 let clockTimer;
 let bootTimer;
+let compactDrag = null;
 
 function escapeHtml(value) {
   return String(value == null ? '' : value)
@@ -139,7 +140,7 @@ function renderEyes() {
 }
 
 function visibleEyes() {
-  return ['bubble', 'hero'].map((role) => eyes[role]).filter(Boolean);
+  return ['mini', 'bubble', 'hero'].map((role) => eyes[role]).filter(Boolean);
 }
 
 function idEyes() {
@@ -686,9 +687,13 @@ function setView(view) {
   $('#appsView').hidden = view !== 'apps';
   $('#settingsView').hidden = view !== 'settings';
   $('#aiView').hidden = view !== 'ai';
+  $('#profileView').hidden = view !== 'profile';
+  $('#memosView').hidden = view !== 'memos';
   if (view === 'apps' && !state.appsLoaded) loadAllApps();
   if (view === 'settings') syncSettings();
   if (view === 'ai') loadAiView();
+  if (view === 'profile') loadProfileView();
+  if (view === 'memos') loadMemosView();
 }
 
 function syncSettings() {
@@ -807,20 +812,15 @@ function updateAiKeyState() {
 }
 
 function fillAiFields() {
-  const profile = state.profile || {};
   const set = (id, value) => {
     const node = $(`#${id}`);
     if (node && document.activeElement !== node) node.value = value == null ? '' : value;
   };
-  set('cityInput', (state.config.location && state.config.location.city) || profile.city || '');
+  set('cityInput', (state.config.location && state.config.location.city) || (state.profile && state.profile.city) || '');
   set('customPerDay', state.config.customPerDay || 2);
   set('customMinGap', state.config.customMinGapMin || 90);
   set('quietStart', state.config.quietStart || '22:30');
   set('quietEnd', state.config.quietEnd || '08:00');
-  set('profileAddress', profile.address || '主人');
-  set('workStart', profile.workStart || '09:00');
-  set('workEnd', profile.workEnd || '18:00');
-  set('profileNotes', profile.notes || '');
   $$('.freq-choice').forEach((button) => {
     button.setAttribute('aria-pressed', button.dataset.frequency === (state.config.frequency || 'standard') ? 'true' : 'false');
   });
@@ -828,11 +828,40 @@ function fillAiFields() {
   updateInteractionStatus();
 }
 
+function fillProfileFields() {
+  const profile = state.profile || {};
+  const set = (id, value) => {
+    const node = $(`#${id}`);
+    if (node && document.activeElement !== node) node.value = value == null ? '' : value;
+  };
+  set('profileAddress', profile.address || '主人');
+  set('profileCity', profile.city || '');
+  set('workStart', profile.workStart || '08:30');
+  set('workEnd', profile.workEnd || '23:00');
+  set('profileFocus', profile.focus || '');
+  set('profileInterests', Array.isArray(profile.interests) ? profile.interests.join('、') : '');
+  set('profilePreferences', profile.preferences || '');
+  set('profileNotes', profile.notes || '');
+  const summary = $('#profileNavSummary');
+  if (summary) {
+    summary.textContent = profile.focus || profile.notes
+      ? String(profile.focus || profile.notes).slice(0, 34)
+      : '城市、主线、偏好与备注';
+  }
+}
+
+function updateMemoSummary() {
+  const open = state.memos.filter((memo) => !memo.done).length;
+  const count = $('#memoCount');
+  if (count) count.textContent = `${open} 条未完成`;
+  const nav = $('#memoNavSummary');
+  if (nav) nav.textContent = `${open} 条未完成${state.memos.length ? ' · 到期前提醒' : ''}`;
+}
+
 function renderMemos() {
   const list = $('#memoList');
-  const count = $('#memoCount');
+  updateMemoSummary();
   if (!list) return;
-  if (count) count.textContent = `${state.memos.filter((memo) => !memo.done).length} 条未完成`;
   if (!state.memos.length) {
     list.innerHTML = '<div class="empty-state">还没有备忘录。添加一条，Fairy 会在到期前提醒。</div>';
     return;
@@ -864,9 +893,32 @@ async function loadAiView() {
     if (aiResult.ok) state.ai = { ...state.ai, ...aiResult };
     if (stateResult.ok) state.interaction = stateResult.state;
     fillAiFields();
-    renderMemos();
+    fillProfileFields();
+    updateMemoSummary();
   } catch (error) {
     showToast(`互动设置读取失败：${error.message}`, true);
+  }
+}
+
+async function loadProfileView() {
+  fillProfileFields();
+  try {
+    const result = await window.fairy.action('profile.get');
+    if (result.ok) state.profile = result.profile;
+    fillProfileFields();
+  } catch (error) {
+    showToast(`用户画像读取失败：${error.message}`, true);
+  }
+}
+
+async function loadMemosView() {
+  renderMemos();
+  try {
+    const result = await window.fairy.action('memos.list');
+    if (result.ok) state.memos = result.memos;
+    renderMemos();
+  } catch (error) {
+    showToast(`备忘录读取失败：${error.message}`, true);
   }
 }
 
@@ -968,6 +1020,14 @@ function finishBoot() {
   }, 520);
 }
 
+function openCompactIsland() {
+  if (state.boot) {
+    finishBoot();
+    return;
+  }
+  if (!state.expanded) setExpanded(true);
+}
+
 function bindEvents() {
   island.addEventListener('click', (event) => {
     if (state.boot) {
@@ -979,6 +1039,39 @@ function bindEvents() {
       event.preventDefault();
       setExpanded(true);
     }
+  });
+
+  const compactTime = $('#compactTime');
+  if (compactTime) {
+    compactTime.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openCompactIsland();
+    });
+  }
+
+  const compactGrip = $('#compactGrip');
+  if (compactGrip) {
+    compactGrip.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      compactDrag = { x: event.screenX, y: event.screenY };
+      window.fairy.dragStart();
+    });
+    compactGrip.addEventListener('click', (event) => {
+      event.stopPropagation();
+    });
+  }
+
+  window.addEventListener('mousemove', (event) => {
+    if (!compactDrag) return;
+    window.fairy.dragMove(event.screenX - compactDrag.x, event.screenY - compactDrag.y);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!compactDrag) return;
+    compactDrag = null;
+    window.fairy.dragEnd();
   });
 
   document.addEventListener('click', (event) => {
@@ -1078,6 +1171,31 @@ function bindEvents() {
   $('#aiBack').addEventListener('click', (event) => {
     event.stopPropagation();
     setView('settings');
+  });
+
+  $('#openProfileView').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('profile');
+  });
+
+  $('#openMemosView').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('memos');
+  });
+
+  $('#profileBack').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('ai');
+  });
+
+  $('#memosBack').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('ai');
+  });
+
+  $('#refreshMemos').addEventListener('click', (event) => {
+    event.stopPropagation();
+    loadMemosView();
   });
 
   $('#bubbleClose').addEventListener('click', (event) => {
@@ -1209,18 +1327,27 @@ function bindEvents() {
 
   $('#saveProfile').addEventListener('click', async (event) => {
     event.stopPropagation();
+    const interestText = $('#profileInterests') ? $('#profileInterests').value : '';
+    const interests = interestText
+      .split(/[、,，;；\n]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
     const profile = {
       ...(state.profile || {}),
-      address: $('#profileAddress') ? $('#profileAddress').value.trim() : '',
-      city: state.profile && state.profile.city ? state.profile.city : '',
-      workStart: $('#workStart') ? $('#workStart').value : '09:00',
-      workEnd: $('#workEnd') ? $('#workEnd').value : '18:00',
+      address: $('#profileAddress') ? $('#profileAddress').value.trim() : '主人',
+      city: $('#profileCity') ? $('#profileCity').value.trim() : '',
+      workStart: $('#workStart') ? $('#workStart').value : '08:30',
+      workEnd: $('#workEnd') ? $('#workEnd').value : '23:00',
+      focus: $('#profileFocus') ? $('#profileFocus').value.trim() : '',
+      preferences: $('#profilePreferences') ? $('#profilePreferences').value.trim() : '',
+      interests,
       notes: $('#profileNotes') ? $('#profileNotes').value.trim() : '',
     };
     try {
       const result = await window.fairy.action('profile.save', { profile });
       if (!result.ok) throw new Error(result.error || '保存失败');
       state.profile = result.profile;
+      fillProfileFields();
       showToast('用户画像已保存（仅本机）');
     } catch (error) {
       showToast(error.message, true);
@@ -1465,6 +1592,8 @@ async function init() {
     state.interaction = boot.interaction || null;
     applyConfig(boot.config || {});
     fillAiFields();
+    fillProfileFields();
+    updateMemoSummary();
     updateInteractionStatus();
     updateAiKeyState();
     state.taskbar = boot.taskbar || {};

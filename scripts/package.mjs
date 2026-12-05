@@ -14,7 +14,7 @@ const appPaths = await packager({
   asar: false,
   prune: true,
   icon: path.join(root, 'assets', 'icon.ico'),
-  appVersion: '1.1.0',
+  appVersion: '1.1.1',
   appCopyright: 'Fairy Island contributors. Fairy / ZZZ belong to miHoYo.',
   electronVersion: '45.5.0',
   ignore: [
@@ -37,12 +37,12 @@ const appPaths = await packager({
 });
 
 for (const appPath of appPaths) {
-  const guide = `Fairy Ⅲ 灵动岛 v1.1.0
+  const guide = `Fairy Ⅲ 灵动岛 v1.1.1
 ================
 
 1. 双击 FairyIsland.exe 运行。
-2. 约 1 秒后任务栏隐藏，顶部出现只显示时间的灵动岛。
-3. 单击时间，或按 Ctrl+Alt+反引号 展开面板；Esc 收起。
+2. 约 1 秒后任务栏隐藏，顶部出现 Fairy 眼徽 + 时间的灵动岛。
+3. 单击时间，或按 Ctrl+Alt+0 展开面板；Esc 收起。
 4. 单按 Win：唤出任务栏和开始菜单；再按 Win、按 Esc 或点击桌面空白处收起。
 5. 按住收缩态左侧拖动点：移动灵动岛；设置里有“复位位置”。
 6. 设置 → AI 与互动：可填 DeepSeek Key、调整互动频率、开关前台感知、编辑画像与备忘录。

@@ -16,7 +16,7 @@ const persona = require('./lib/persona');
 const { createAi, AiError } = require('./lib/ai');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -160,7 +160,7 @@ let trayMenu = null;
 let windowMode = 'collapsed';
 
 const WINDOW_MODES = {
-  collapsed: { width: 170, height: 76 },
+  collapsed: { width: 190, height: 82 },
   bubble: { width: 480, height: 190 },
   boot: { width: 680, height: 390 },
   expanded: { width: 800, height: 660 },
@@ -752,7 +752,7 @@ function stopInteractionEngine() {
 }
 
 function registerFairyShortcut() {
-  const candidates = ['Control+Alt+`', 'Control+Shift+Alt+F'];
+  const candidates = ['Control+Alt+0', 'Control+Shift+Alt+F'];
   for (const accelerator of candidates) {
     try {
       const ok = globalShortcut.register(accelerator, () => {
@@ -928,6 +928,7 @@ function boundsFor(mode) {
 
 let boundsGuardUntil = 0;
 let positionSaveTimer = null;
+let dragOrigin = null;
 
 function setWindowMode(mode) {
   if (!win || win.isDestroyed()) return;
@@ -1664,6 +1665,22 @@ ipcMain.on('window:ignore', (_event, ignore) => {
   if (win && !win.isDestroyed()) {
     win.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
   }
+});
+
+ipcMain.on('window:drag-start', () => {
+  if (!win || win.isDestroyed()) return;
+  dragOrigin = win.getPosition();
+});
+
+ipcMain.on('window:drag-move', (_event, payload) => {
+  if (!win || win.isDestroyed() || !dragOrigin) return;
+  const dx = Number(payload && payload.dx) || 0;
+  const dy = Number(payload && payload.dy) || 0;
+  win.setPosition(Math.round(dragOrigin[0] + dx), Math.round(dragOrigin[1] + dy));
+});
+
+ipcMain.on('window:drag-end', () => {
+  dragOrigin = null;
 });
 
 ipcMain.on('window:mode', (_event, mode) => {

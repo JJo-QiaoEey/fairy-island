@@ -35,7 +35,8 @@
 
       <div class="collapsed-bar" id="collapsedBar">
         <span class="compact-grip" id="compactGrip" title="按住拖动灵动岛" aria-hidden="true"><i></i><i></i><i></i></span>
-        <button class="compact-time" id="compactTime" title="点击展开 Fairy，Ctrl+Alt+` 也可展开">
+        <div class="mini-eye" data-eye="mini" title="Fairy 在线" aria-hidden="true"></div>
+        <button class="compact-time" id="compactTime" title="点击展开 Fairy，Ctrl+Alt+0 也可展开">
           <b id="miniTime">09:41</b>
         </button>
       </div>
@@ -204,7 +205,7 @@
               </div>
               <div class="settings-note">
                 <b>Win 键仍然是系统键。</b> 任务栏隐藏时，单按 Win 由 Fairy 的键盘守卫捕获并唤出任务栏；Win+E、Win+D 等组合键不受影响。<br>
-                按住收缩态左侧拖动点可移动灵动岛，位置会自动记住；点击时间区域或按快捷键展开。下方“复位位置”可回到顶部中央。
+                展开快捷键：<b>Ctrl+Alt+0</b>（备用 Ctrl+Shift+Alt+F）。按住收缩态左侧拖动点可移动灵动岛，位置会自动记住；点击时间区域也能展开。下方“复位位置”可回到顶部中央。
               </div>
               <div class="settings-actions">
                 <button class="action-button" id="openAIView">AI 与互动</button>
@@ -229,6 +230,23 @@
               </div>
             </div>
             <div class="ai-scroll">
+              <div class="ai-nav-list">
+                <button class="ai-nav-row" id="openProfileView">
+                  <span class="ai-nav-icon" aria-hidden="true">
+                    <svg viewBox="0 0 20 20"><circle cx="10" cy="6.5" r="3.2"/><path d="M3.8 17c.8-3.4 3.1-5.2 6.2-5.2s5.4 1.8 6.2 5.2"/></svg>
+                  </span>
+                  <span class="ai-nav-copy"><b>用户画像</b><small id="profileNavSummary">城市、主线、偏好与备注</small></span>
+                  <span class="ai-nav-arrow" aria-hidden="true">›</span>
+                </button>
+                <button class="ai-nav-row" id="openMemosView">
+                  <span class="ai-nav-icon" aria-hidden="true">
+                    <svg viewBox="0 0 20 20"><path d="M5 3.2h8.2L16 6v10.8H5z"/><path d="M7 8h6M7 11h6M7 14h4"/></svg>
+                  </span>
+                  <span class="ai-nav-copy"><b>备忘录</b><small id="memoNavSummary">0 条未完成</small></span>
+                  <span class="ai-nav-arrow" aria-hidden="true">›</span>
+                </button>
+              </div>
+
               <section class="ai-block">
                 <div class="ai-block-head"><span>DeepSeek</span><small id="aiKeyState">未配置 Key</small></div>
                 <div class="ai-key-row">
@@ -295,19 +313,59 @@
                 </div>
               </section>
 
+              <div class="ai-actions">
+                <button class="mini-action" id="triggerInteraction">立即测试一次气泡</button>
+                <span class="ai-shortcut" id="shortcutState">快捷键：检测中</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="view view-profile" id="profileView" hidden>
+            <div class="subview-head">
+              <button class="back-button" id="profileBack" aria-label="返回">
+                <svg viewBox="0 0 20 20"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+              </button>
+              <div>
+                <h2>用户画像</h2>
+                <p>PERSONA · LOCAL READ ONLY</p>
+              </div>
+            </div>
+            <div class="profile-scroll">
               <section class="ai-block">
-                <div class="ai-block-head"><span>用户画像</span><small>AI 只读</small></div>
                 <div class="ai-inline">
                   <label>称呼<input id="profileAddress" type="text" placeholder="主人"></label>
-                  <label>工作开始<input id="workStart" type="time" value="09:00"></label>
-                  <label>工作结束<input id="workEnd" type="time" value="18:00"></label>
+                  <label>所在城市<input id="profileCity" type="text" placeholder="深圳"></label>
                 </div>
-                <label class="ai-field">备注<textarea id="profileNotes" rows="2" placeholder="例如：最近在准备考试；不要提醒我喝水太频繁。"></textarea></label>
-                <button class="mini-action" id="saveProfile">保存画像</button>
+                <div class="ai-inline">
+                  <label>工作开始<input id="workStart" type="time" value="08:30"></label>
+                  <label>工作结束<input id="workEnd" type="time" value="23:00"></label>
+                </div>
+                <label class="ai-field">当前主线<input id="profileFocus" type="text" placeholder="例如：考研 / 材料科研 / 多线创作"></label>
+                <label class="ai-field">兴趣领域<input id="profileInterests" type="text" placeholder="用逗号分隔，例如：考研、摄影、绘画、网文"></label>
+                <label class="ai-field">沟通偏好<input id="profilePreferences" type="text" placeholder="例如：直接、可追溯、大表格"></label>
+                <label class="ai-field">备注<textarea id="profileNotes" rows="4" placeholder="只给 Fairy 看的只读摘要"></textarea></label>
+                <div class="profile-actions">
+                  <button class="mini-action" id="saveProfile">保存画像</button>
+                  <span class="ai-hint">只保存在本机 data/profile.json</span>
+                </div>
               </section>
+              <div class="ai-hint">开启“允许 AI 读取用户画像”时，Fairy 只会收到这份摘要的压缩版；关闭后不会出本机。</div>
+            </div>
+          </div>
 
+          <div class="view view-memos" id="memosView" hidden>
+            <div class="subview-head">
+              <button class="back-button" id="memosBack" aria-label="返回">
+                <svg viewBox="0 0 20 20"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+              </button>
+              <div>
+                <h2>备忘录</h2>
+                <p>MEMO QUEUE · <span id="memoCount">0 条未完成</span></p>
+              </div>
+            </div>
+            <div class="ai-scroll">
               <section class="ai-block">
-                <div class="ai-block-head"><span>备忘录</span><small id="memoCount">0 条</small></div>
+                <div class="ai-block-head"><span>待办</span><button class="mini-action" id="refreshMemos">刷新</button></div>
                 <div class="memo-list" id="memoList"></div>
                 <div class="ai-inline memo-add">
                   <label>标题<input id="memoTitle" type="text" placeholder="要做什么"></label>
@@ -316,11 +374,7 @@
                   <button class="mini-action" id="addMemo">添加</button>
                 </div>
               </section>
-
-              <div class="ai-actions">
-                <button class="mini-action" id="triggerInteraction">立即测试一次气泡</button>
-                <span class="ai-shortcut" id="shortcutState">快捷键：检测中</span>
-              </div>
+              <div class="ai-hint">到期前最多提前 15 分钟提醒；提醒不占随机互动次数。</div>
             </div>
           </div>
         </div>
