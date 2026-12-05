@@ -96,7 +96,11 @@ const state = {
   bubble: false,
   bubbleTimer: null,
   bubbleHover: false,
+  bubbleDuration: 9000,
   pendingBubble: null,
+  voiceAudio: null,
+  voiceProfiles: [],
+  voicePreviewing: false,
   profile: null,
   memos: [],
   ai: { hasKey: false, maskedKey: '', enabled: false },
@@ -614,25 +618,61 @@ function bubbleKicker(kind) {
   if (kind === 'weather' || kind === 'startup') return 'FAIRY Ⅲ · WEATHER LINK';
   if (kind === 'memo') return 'FAIRY Ⅲ · MEMO ALERT';
   if (kind === 'foreground') return 'FAIRY Ⅲ · DESKTOP WATCH';
+  if (kind === 'reminder') return 'FAIRY Ⅲ · LIFE REMINDER';
+  if (kind === 'serious') return 'FAIRY Ⅲ · SERIOUS MODE';
   return 'FAIRY Ⅲ · INTERACTION';
 }
 
-function scheduleBubbleHide() {
+function scheduleBubbleHide(duration = state.bubbleDuration || 9000) {
+  state.bubbleDuration = duration;
   clearTimeout(state.bubbleTimer);
   state.bubbleTimer = setTimeout(() => {
     if (!state.bubbleHover) hideBubble(true);
-  }, 9000);
+  }, duration);
 }
 
-function showBubble(text, kind = 'random') {
+function stopVoice() {
+  const audio = state.voiceAudio;
+  state.voiceAudio = null;
+  if (!audio) return;
+  try {
+    audio.pause();
+    audio.src = '';
+  } catch {}
+}
+
+function playVoice(voice) {
+  stopVoice();
+  if (!voice || !voice.audio) return null;
+  try {
+    const audio = new Audio(`data:${voice.mime || 'audio/wav'};base64,${voice.audio}`);
+    state.voiceAudio = audio;
+    const updateDuration = () => {
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const duration = Math.max(9000, Math.ceil((audio.duration + 1.4) * 1000));
+      if (state.bubble && !state.bubbleHover) scheduleBubbleHide(duration);
+    };
+    audio.addEventListener('loadedmetadata', updateDuration);
+    audio.addEventListener('ended', () => {
+      if (state.bubble && !state.bubbleHover) scheduleBubbleHide(3200);
+    });
+    audio.play().catch(() => {});
+    return audio;
+  } catch {
+    return null;
+  }
+}
+
+function showBubble(text, kind = 'random', voice = null) {
   if (!text) return;
   if (state.boot) {
-    state.pendingBubble = { text, kind };
+    state.pendingBubble = { text, kind, voice };
     return;
   }
   if (state.expanded) {
     const greeting = $('#greeting');
     if (greeting) greeting.textContent = text;
+    playVoice(voice);
     setMood('done', 1200);
     return;
   }
@@ -648,6 +688,7 @@ function showBubble(text, kind = 'random') {
   window.fairy.setMode('bubble');
   window.fairy.showWindow();
   setMood('done', 1100);
+  playVoice(voice);
   scheduleBubbleHide();
 }
 
@@ -656,6 +697,8 @@ function hideBubble(returnToCompact = true) {
   state.bubbleTimer = null;
   state.bubble = false;
   state.bubbleHover = false;
+  state.bubbleDuration = 9000;
+  stopVoice();
   if (island) island.dataset.bubble = 'false';
   if (returnToCompact && !state.expanded && !state.boot) {
     setTimeout(() => {
@@ -713,6 +756,10 @@ function syncSettings() {
     if (key === 'autoLaunch') value = Boolean(state.config.autoLaunch);
     button.setAttribute('aria-checked', value ? 'true' : 'false');
   });
+  const foregroundMode = $('#foregroundMode');
+  if (foregroundMode) foregroundMode.value = state.config.foregroundMode || 'off';
+  const seriousStart = $('#seriousStart');
+  if (seriousStart) seriousStart.textContent = state.config.foregroundMode === 'serious' ? '立即判断' : '开启并判断';
   $$('.theme-choice').forEach((button) => {
     button.setAttribute('aria-pressed', button.dataset.themeValue === (state.config.theme || 'fairy') ? 'true' : 'false');
   });
@@ -723,10 +770,12 @@ function syncSettings() {
 function applyConfig(config) {
   if (!config) return;
   state.config = { ...state.config, ...config };
+  if (config.voice && Array.isArray(config.voice.profiles)) state.voiceProfiles = config.voice.profiles;
   document.body.dataset.reduced = state.config.reducedMotion ? 'true' : 'false';
   island.dataset.hoverPreview = state.config.hoverPreview ? 'true' : 'false';
   applyTheme(state.config.theme);
   syncSettings();
+  renderVoiceProfiles();
   updateMiniStatus();
   if (state.view === 'ai') fillAiFields();
   const dataPath = $('#dataPath');
@@ -782,19 +831,29 @@ async function loadWindows() {
 function frequencyLabel(value = state.config.frequency) {
   return {
     off: '关闭',
-    low: '低频',
-    standard: '标准',
-    high: '高频',
-    custom: '自定义',
-  }[value] || '标准';
+    low: '低频 · 3 小时',
+    standard: '标准 · 2 小时',
+    medium: '中频 · 1 小时',
+    high: '高频 · 15 分钟',
+  }[value] || '标准 · 2 小时';
 }
 
 function updateInteractionStatus() {
   const node = $('#interactionState');
   if (node) {
+    node.textContent = state.config.frequency === 'off' ? '关闭' : `${frequencyLabel()} · 无每日上限`;
+  }
+  const serious = $('#seriousState');
+  if (serious) {
     const info = state.interaction || {};
-    const perDay = Number.isFinite(info.perDay) ? info.perDay : (state.config.frequency === 'off' ? 0 : 2);
-    node.textContent = `${frequencyLabel()} · ${perDay} 次/天`;
+    const mode = state.config.foregroundMode || 'off';
+    if (mode === 'off') serious.textContent = '超级认真：关闭';
+    else if (mode === 'observe') serious.textContent = '前台轻观察：仅记录，不每分钟判断';
+    else {
+      const fg = info.seriousForeground;
+      const fgText = fg && fg.app ? ` · 前台：${fg.app}${fg.hint ? ' / ' + String(fg.hint).slice(0, 36) : fg.title ? ' / ' + String(fg.title).slice(0, 28) : ''}` : '';
+      serious.textContent = `超级认真：每 ${state.config.seriousIntervalMin || 5} 分钟 · ${info.seriousState || '等待'}${info.seriousFocusMin ? ` · 连续 ${info.seriousFocusMin} 分钟` : ''}${fgText}`;
+    }
   }
   const shortcut = $('#shortcutState');
   if (shortcut) {
@@ -827,15 +886,46 @@ function fillAiFields() {
     if (node && document.activeElement !== node) node.value = value == null ? '' : value;
   };
   set('cityInput', (state.config.location && state.config.location.city) || (state.profile && state.profile.city) || '');
-  set('customPerDay', state.config.customPerDay || 2);
-  set('customMinGap', state.config.customMinGapMin || 90);
   set('quietStart', state.config.quietStart || '22:30');
   set('quietEnd', state.config.quietEnd || '08:00');
+  set('reminderWaterMin', state.config.reminderWaterMin || 60);
+  set('reminderSedentaryMin', state.config.reminderSedentaryMin || 55);
+  set('reminderSleepTime', state.config.reminderSleepTime || '23:00');
+  set('reminderFishOilTime', state.config.reminderFishOilTime || '12:30');
+  set('reminderMagnesiumTime', state.config.reminderMagnesiumTime || '21:00');
+  const foregroundMode = $('#foregroundMode');
+  if (foregroundMode) foregroundMode.value = state.config.foregroundMode || 'off';
+  const seriousStart = $('#seriousStart');
+  if (seriousStart) seriousStart.textContent = state.config.foregroundMode === 'serious' ? '立即判断' : '开启并判断';
+  const reminderState = $('#reminderState');
+  if (reminderState) {
+    const counts = (state.interaction && state.interaction.reminderCounts) || {};
+    const total = Object.values(counts).reduce((sum, value) => sum + Number(value || 0), 0);
+    reminderState.textContent = total ? `${total} 条本地语音` : '等待生成本地语音';
+  }
   $$('.freq-choice').forEach((button) => {
     button.setAttribute('aria-pressed', button.dataset.frequency === (state.config.frequency || 'standard') ? 'true' : 'false');
   });
   updateAiKeyState();
   updateInteractionStatus();
+  renderVoiceProfiles();
+}
+
+function renderVoiceProfiles() {
+  const select = $('#voiceProfile');
+  if (!select) return;
+  const profiles = Array.isArray(state.voiceProfiles) ? state.voiceProfiles : [];
+  const current = state.config.voiceProfileId || 'fairy';
+  select.innerHTML = profiles.length
+    ? profiles.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')
+    : '<option value="">未找到本地音色</option>';
+  if (profiles.some((item) => item.id === current)) select.value = current;
+  const stateNode = $('#voiceState');
+  if (stateNode) {
+    stateNode.textContent = profiles.length
+      ? `本地 GPT-SoVITS v2 · ${profiles.length} 个音色可选 · 模型只在本机`
+      : '本地语音引擎未找到，请检查 _voice-engine';
+  }
 }
 
 function fillProfileFields() {
@@ -892,16 +982,18 @@ async function loadAiView() {
   syncSettings();
   fillAiFields();
   try {
-    const [profileResult, memoResult, aiResult, stateResult] = await Promise.all([
+    const [profileResult, memoResult, aiResult, stateResult, voiceResult] = await Promise.all([
       window.fairy.action('profile.get'),
       window.fairy.action('memos.list'),
       window.fairy.action('ai.status'),
       window.fairy.action('interaction.state'),
+      window.fairy.action('voice.profiles'),
     ]);
     if (profileResult.ok) state.profile = profileResult.profile;
     if (memoResult.ok) state.memos = memoResult.memos;
     if (aiResult.ok) state.ai = { ...state.ai, ...aiResult };
     if (stateResult.ok) state.interaction = stateResult.state;
+    if (voiceResult && Array.isArray(voiceResult.profiles)) state.voiceProfiles = voiceResult.profiles;
     fillAiFields();
     fillProfileFields();
     updateMemoSummary();
@@ -1025,7 +1117,7 @@ function finishBoot() {
     if (state.pendingBubble) {
       const pending = state.pendingBubble;
       state.pendingBubble = null;
-      setTimeout(() => showBubble(pending.text, pending.kind), 650);
+      setTimeout(() => showBubble(pending.text, pending.kind, pending.voice), 650);
     }
   }, 520);
 }
@@ -1067,7 +1159,10 @@ function bindEvents() {
   });
 
   island.addEventListener('mousedown', (event) => {
-    if (event.button !== 0 || state.expanded || state.boot || state.bubble) return;
+    if (event.button !== 0 || state.boot) return;
+    const compactDragArea = !state.expanded && !state.bubble;
+    const expandedDragArea = state.expanded && event.target.closest && event.target.closest('.hero-eye');
+    if (!compactDragArea && !expandedDragArea) return;
     compactDrag = { x: event.screenX, y: event.screenY, dragging: false };
     window.fairy.dragStart();
   });
@@ -1250,19 +1345,111 @@ function bindEvents() {
     });
   });
 
-  for (const id of ['customPerDay', 'customMinGap', 'quietStart', 'quietEnd']) {
+  const reminderInputs = {
+    quietStart: 'quietStart',
+    quietEnd: 'quietEnd',
+    reminderWaterMin: 'reminderWaterMin',
+    reminderSedentaryMin: 'reminderSedentaryMin',
+    reminderSleepTime: 'reminderSleepTime',
+    reminderFishOilTime: 'reminderFishOilTime',
+    reminderMagnesiumTime: 'reminderMagnesiumTime',
+  };
+  for (const [id, key] of Object.entries(reminderInputs)) {
     const node = $(`#${id}`);
     if (!node) continue;
     node.addEventListener('change', async () => {
-      const patch = {};
-      if (id === 'customPerDay') patch.customPerDay = Number(node.value);
-      if (id === 'customMinGap') patch.customMinGapMin = Number(node.value);
-      if (id === 'quietStart') patch.quietStart = node.value;
-      if (id === 'quietEnd') patch.quietEnd = node.value;
-      await saveConfigPatch(patch);
+      await saveConfigPatch({ [key]: node.value });
       fillAiFields();
     });
   }
+
+  const foregroundMode = $('#foregroundMode');
+  if (foregroundMode) {
+    foregroundMode.addEventListener('change', async () => {
+      await saveConfigPatch({ foregroundMode: foregroundMode.value });
+      fillAiFields();
+    });
+  }
+
+  const seriousStart = $('#seriousStart');
+  if (seriousStart) {
+    seriousStart.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      if (!state.ai || !state.ai.hasKey) {
+        showToast('请先保存 DeepSeek Key', true);
+        return;
+      }
+      const switching = state.config.foregroundMode !== 'serious';
+      if (switching) {
+        await saveConfigPatch({ foregroundMode: 'serious' });
+      }
+      // Let the panel leave the foreground, otherwise we judge Fairy itself.
+      setExpanded(false);
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      try {
+        const result = await window.fairy.action('serious.tick');
+        if (!result.ok) throw new Error(result.error || '判断失败');
+        if (result.state) state.interaction = result.state;
+        const info = result.state || {};
+        const fg = info.seriousForeground;
+        const fgText = fg && fg.app ? ` · ${fg.app}${fg.hint ? ' / ' + String(fg.hint).slice(0, 28) : ''}` : '';
+        if (info.seriousState === 'work') {
+          showBubble(`判断结果：正事${fgText}`, 'serious');
+        } else if (info.seriousState !== 'distraction') {
+          showBubble(`判断结果：${info.seriousState || 'unknown'}${fgText}`, 'serious');
+        }
+        updateInteractionStatus();
+      } catch (error) {
+        setExpanded(true);
+        setView('ai');
+        showToast(error.message, true);
+      }
+    });
+  }
+
+  $('#voiceProfile').addEventListener('change', async (event) => {
+    event.stopPropagation();
+    const value = event.currentTarget.value;
+    if (!value) return;
+    await saveConfigPatch({ voiceProfileId: value });
+    showToast(`音色：${event.currentTarget.selectedOptions[0]?.textContent || value}`);
+  });
+
+  $('#voiceTest').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const button = event.currentTarget;
+    const stateNode = $('#voiceState');
+    const oldLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = '生成中';
+    if (stateNode) stateNode.textContent = '正在启动本地 GPT-SoVITS，请稍候…';
+    try {
+      const result = await window.fairy.action('voice.test', { text: '你好，我是Fairy。今天也要打起精神来。' });
+      if (!result.ok) throw new Error(result.error || '语音生成失败');
+      playVoice(result.voice);
+      if (stateNode) stateNode.textContent = result.voice && result.voice.cached
+        ? '已使用本地缓存音频'
+        : '语音已生成；正式互动会等语音完成后再同时出气泡';
+      showToast('本地语音试听已开始');
+    } catch (error) {
+      if (stateNode) stateNode.textContent = `语音失败：${error.message}`;
+      showToast(error.message, true);
+    } finally {
+      button.disabled = false;
+      button.textContent = oldLabel;
+    }
+  });
+
+  $('#testReminder').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    try {
+      const result = await window.fairy.action('reminders.test', { category: 'water' });
+      if (!result.ok) throw new Error(result.error || '提醒语音不可用');
+      showToast('生活提醒试听已开始');
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
 
   $('#aiSaveKey').addEventListener('click', async (event) => {
     event.stopPropagation();
@@ -1414,15 +1601,31 @@ function bindEvents() {
     }
   });
 
-  $('#triggerInteraction').addEventListener('click', async (event) => {
+  $('#testInteraction').addEventListener('click', async (event) => {
     event.stopPropagation();
     try {
       const result = await window.fairy.action('interaction.trigger', { kind: 'random' });
       if (!result.ok) throw new Error(result.error || '生成失败');
       if (result.state) state.interaction = result.state;
       updateInteractionStatus();
-      showToast(result.source === 'ai' ? 'DeepSeek 气泡已生成' : '本地模板气泡已生成');
+      showToast(result.source === 'ai' ? '普通互动：DeepSeek 气泡已生成' : '普通互动：本地模板气泡已生成');
     } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#foregroundTest').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    setExpanded(false);
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    try {
+      const result = await window.fairy.action('foreground.test');
+      if (!result.ok) throw new Error(result.error || '前台互动失败');
+      if (result.state) state.interaction = result.state;
+      updateInteractionStatus();
+    } catch (error) {
+      setExpanded(true);
+      setView('ai');
       showToast(error.message, true);
     }
   });
@@ -1563,7 +1766,7 @@ function bindEvents() {
   });
   window.fairy.on('interaction:show', (payload) => {
     if (!payload || !payload.text) return;
-    showBubble(payload.text, payload.kind || 'random');
+    showBubble(payload.text, payload.kind || 'random', payload.voice || null);
   });
   window.fairy.on('interaction:state', (payload) => {
     if (!payload) return;

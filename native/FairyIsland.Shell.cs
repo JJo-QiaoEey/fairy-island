@@ -5,6 +5,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Text.RegularExpressions;
+using System.Windows.Automation;
 
 internal static class Program
 {
@@ -146,6 +148,15 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr hDesktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr hDesktop);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
@@ -262,6 +273,16 @@ internal static class Program
         }
         try
         {
+            var utf8Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            utf8Out.AutoFlush = true;
+            Console.SetOut(utf8Out);
+        }
+        catch
+        {
+            // Keep the default writer if stdout is unavailable.
+        }
+        try
+        {
             string command = args.Length > 0 ? args[0].ToLowerInvariant() : "state";
             switch (command)
             {
@@ -321,6 +342,12 @@ internal static class Program
                     return 0;
                 case "foreground":
                     WriteLine(ForegroundJson());
+                    return 0;
+                case "underlay":
+                    WriteLine(UnderlayJson());
+                    return 0;
+                case "context":
+                    WriteLine(ContextJson(args.Length > 1 ? args[1] : ""));
                     return 0;
                 case "toolwindow":
                     WriteLine(SetToolWindow(args.Length > 1 ? args[1] : "") ? "{\"ok\":true}" : "{\"ok\":false}");
@@ -746,20 +773,165 @@ internal static class Program
         return "[" + string.Join(",", items.ToArray()) + "]";
     }
 
+    private static IntPtr inputDesktopHandle = IntPtr.Zero;
+
+    private static bool AttachInputDesktop()
+    {
+        try
+        {
+            // GetForegroundWindow is per desktop. A helper started on the app's
+            // virtual desktop therefore sees that desktop's old foreground even
+            // after the user switches virtual desktops.
+            IntPtr desktop = OpenInputDesktop(0, false, 0x0001 | 0x0100);
+            if (desktop == IntPtr.Zero) return false;
+            if (!SetThreadDesktop(desktop))
+            {
+                CloseDesktop(desktop);
+                return false;
+            }
+            if (inputDesktopHandle != IntPtr.Zero && inputDesktopHandle != desktop)
+                CloseDesktop(inputDesktopHandle);
+            inputDesktopHandle = desktop;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string ForegroundJson()
     {
+        try
+        {
+            // UI Automation follows the active virtual desktop; GetForegroundWindow
+            // alone can keep returning the previous desktop's window.
+            AutomationElement focused = AutomationElement.FocusedElement;
+            AutomationElement node = focused;
+            AutomationElement top = null;
+            while (node != null && node != AutomationElement.RootElement)
+            {
+                if (node.Current.NativeWindowHandle != 0) top = node;
+                node = TreeWalker.ControlViewWalker.GetParent(node);
+            }
+            if (top != null)
+            {
+                int hwndValue = top.Current.NativeWindowHandle;
+                uint pid = (uint)top.Current.ProcessId;
+                string process = "";
+                try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                return "{\"ok\":true,\"hwnd\":\"" + hwndValue + "\",\"title\":" + Quote(string.IsNullOrEmpty(top.Current.Name) ? "" : top.Current.Name.Trim())
+                    + ",\"process\":" + Quote(process) + "}";
+            }
+        }
+        catch { }
+
+        AttachInputDesktop();
         IntPtr hwnd = GetForegroundWindow();
         if (hwnd == IntPtr.Zero)
             return "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\"}";
         int len = GetWindowTextLength(hwnd);
         StringBuilder title = new StringBuilder(Math.Max(len + 2, 2));
         GetWindowText(hwnd, title, title.Capacity);
-        uint pid;
-        GetWindowThreadProcessId(hwnd, out pid);
-        string process = "";
-        try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        uint pidFallback;
+        GetWindowThreadProcessId(hwnd, out pidFallback);
+        string processFallback = "";
+        try { processFallback = Process.GetProcessById((int)pidFallback).ProcessName; } catch { }
         return "{\"ok\":true,\"hwnd\":\"" + hwnd.ToInt64() + "\",\"title\":" + Quote(title.ToString().Trim())
-            + ",\"process\":" + Quote(process) + "}";
+            + ",\"process\":" + Quote(processFallback) + "}";
+    }
+
+    private static string UnderlayJson()
+    {
+        IntPtr found = IntPtr.Zero;
+        try
+        {
+            EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+            {
+                try
+                {
+                    if (!IsWindowVisible(hwnd)) return true;
+                    if (GetWindowTextLength(hwnd) < 1) return true;
+                    string cls = ClassName(hwnd);
+                    if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow") return true;
+                    string process = ProcessNameOfWindow(hwnd);
+                    if (process.StartsWith("FairyIsland", StringComparison.OrdinalIgnoreCase)) return true;
+                    found = hwnd;
+                    return false;
+                }
+                catch { return true; }
+            }, IntPtr.Zero);
+        }
+        catch { }
+        if (found == IntPtr.Zero) return "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\"}";
+        int len = GetWindowTextLength(found);
+        StringBuilder title = new StringBuilder(Math.Max(len + 2, 2));
+        GetWindowText(found, title, title.Capacity);
+        uint pid;
+        GetWindowThreadProcessId(found, out pid);
+        string processName = "";
+        try { processName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        return "{\"ok\":true,\"hwnd\":\"" + found.ToInt64() + "\",\"title\":" + Quote(title.ToString().Trim())
+            + ",\"process\":" + Quote(processName) + "}";
+    }
+
+    private static string ContextJson(string hwndText)    {
+        try
+        {
+            IntPtr hwnd = ParseHwnd(hwndText);
+            if (hwnd == IntPtr.Zero) hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return "{\"ok\":false,\"url\":\"\",\"hints\":[]}";
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            if (root == null) return "{\"ok\":false,\"url\":\"\",\"hints\":[]}";
+            string url = "";
+            var hints = new List<string>();
+            var seen = new HashSet<string>();
+            AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            int limit = Math.Min(all.Count, 900);
+            for (int i = 0; i < limit; i++)
+            {
+                AutomationElement element;
+                try { element = all[i]; } catch { continue; }
+                if (element == null) continue;
+                string name = "";
+                string type = "";
+                try
+                {
+                    name = string.IsNullOrEmpty(element.Current.Name) ? "" : element.Current.Name.Trim();
+                    type = element.Current.ControlType == null ? "" : element.Current.ControlType.ProgrammaticName;
+                }
+                catch { continue; }
+                if (url == "" && type.EndsWith("Edit") && Regex.IsMatch(name, "地址|搜索|Address", RegexOptions.IgnoreCase))
+                {
+                    try
+                    {
+                        ValuePattern vp = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
+                        string value = string.IsNullOrEmpty(vp.Current.Value) ? "" : vp.Current.Value.Trim();
+                        if (value.StartsWith("http", StringComparison.OrdinalIgnoreCase)) url = SafeUrl(value);
+                    }
+                    catch { }
+                }
+                if (name.Length < 2 || name.Length > 80) continue;
+                if (!Regex.IsMatch(name, "第[0-9一二三四五六七八九十]+[季集]|第[0-9]+话|第[0-9]+期|正在播放|播放器|剧集|电影|动漫|游戏|原神|绝区零|崩坏|Steam|S[0-9]+E[0-9]+", RegexOptions.IgnoreCase)) continue;
+                if (seen.Add(name)) hints.Add(name);
+                if (hints.Count >= 8) break;
+            }
+            var parts = new List<string>();
+            for (int i = 0; i < hints.Count; i++) parts.Add(Quote(hints[i]));
+            return "{\"ok\":true,\"url\":" + Quote(url) + ",\"hints\":[" + string.Join(",", parts.ToArray()) + "]}";
+        }
+        catch
+        {
+            return "{\"ok\":false,\"url\":\"\",\"hints\":[]}";
+        }
+    }
+
+    private static string SafeUrl(string value)
+    {
+        Uri uri;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out uri)) return "";
+        // Do not send path/query/session tokens to the model.
+        return uri.Scheme + "://" + uri.Host;
     }
 
     private static string ClassName(IntPtr hwnd)

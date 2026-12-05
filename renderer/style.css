@@ -538,7 +538,7 @@ input:focus-visible {
   width: 66px;
   height: 66px;
   filter: drop-shadow(0 0 16px rgba(62, 110, 255, .45));
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
   cursor: grab;
 }
 
@@ -599,26 +599,28 @@ input:focus-visible {
 
 .collapse-button {
   position: absolute;
-  top: -3px;
-  right: -3px;
+  top: 1px;
+  right: 0;
   z-index: 3;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
+  padding: 0;
   border-radius: 50%;
   color: #91a7c8;
   background: rgba(5, 9, 18, .62);
   border: 1px solid rgba(112, 154, 225, .14);
-  transition: color .18s ease, background .18s ease, border-color .18s ease, transform .18s ease;
+  transition: color .18s ease, background .18s ease, border-color .18s ease;
 }
 
 .collapse-button svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.7;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -627,7 +629,6 @@ input:focus-visible {
   color: var(--cyan);
   background: rgba(96, 168, 255, .10);
   border-color: rgba(108, 179, 255, .22);
-  transform: translateY(-1px);
 }
 
 .hero-clock {
@@ -1723,6 +1724,49 @@ input:focus-visible {
 .ai-key-row input {
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.voice-profile-row select {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.setting-row .voice-select {
+  width: 112px;
+  flex: 0 0 auto;
+}
+
+.reminder-switches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  align-items: center;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(4, 7, 14, .24);
+}
+
+.reminder-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.reminder-item .switch {
+  flex: 0 0 auto;
+}
+
+.reminder-item span {
+  color: #8da4c2;
+  font-size: 8.5px;
+  white-space: nowrap;
+}
+
+.voice-select option {
+  color: #0b1220;
+  background: #dce8f8;
 }
 
 .ai-scroll input[type="text"],

@@ -2,7 +2,7 @@
 
 const {
   app, BrowserWindow, ipcMain, screen, Tray, Menu, shell, nativeImage,
-  systemPreferences, nativeTheme, globalShortcut,
+  systemPreferences, nativeTheme, globalShortcut, powerMonitor,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -14,9 +14,11 @@ const { createStore } = require('./lib/store');
 const weather = require('./lib/weather');
 const persona = require('./lib/persona');
 const { createAi, AiError } = require('./lib/ai');
+const { VoiceEngine } = require('./lib/voice');
+const { ReminderLibrary } = require('./lib/reminders');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.1.3';
+const VERSION = '1.3.0';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -56,6 +58,30 @@ const DEFAULTS = {
   includeProfile: true,
   includeMemos: true,
   location: null,
+  voiceEnabled: false,
+  voiceProfileId: 'fairy',
+  voiceEngineRoot: '',
+  voiceTimeoutSec: 120,
+  voiceForceCpu: false,
+  remindersEnabled: true,
+  reminderWater: true,
+  reminderSedentary: true,
+  reminderSleep: true,
+  reminderBreakfast: true,
+  reminderLunch: true,
+  reminderDinner: true,
+  reminderFishOil: true,
+  reminderMagnesium: true,
+  reminderFitness: true,
+  reminderWaterMin: 60,
+  reminderSedentaryMin: 55,
+  reminderSleepTime: '23:00',
+  reminderFishOilTime: '12:30',
+  reminderMagnesiumTime: '21:00',
+  foregroundMode: 'off',
+  foregroundInteract: true,
+  seriousIntervalMin: 5,
+  seriousIdleSec: 180,
 };
 
 const CLI = new Set(process.argv.slice(1));
@@ -119,7 +145,9 @@ function saveConfig() {
 
 function sanitizeConfig() {
   if (!['fairy', 'system', 'light', 'violet'].includes(config.theme)) config.theme = 'fairy';
-  if (!['off', 'low', 'standard', 'high', 'custom'].includes(config.frequency)) config.frequency = 'standard';
+  if (!['off', 'low', 'standard', 'medium', 'high'].includes(config.frequency)) {
+    config.frequency = config.frequency === 'custom' ? 'standard' : 'standard';
+  }
   if (!/^\d{2}:\d{2}$/.test(config.quietStart)) config.quietStart = '22:30';
   if (!/^\d{2}:\d{2}$/.test(config.quietEnd)) config.quietEnd = '08:00';
   config.customPerDay = Math.max(1, Math.min(5, Number(config.customPerDay) || 2));
@@ -127,7 +155,21 @@ function sanitizeConfig() {
   config.maxAiCallsPerDay = Math.max(1, Math.min(20, Number(config.maxAiCallsPerDay) || 5));
   config.aiModel = String(config.aiModel || 'deepseek-chat').slice(0, 80);
   config.aiBaseUrl = String(config.aiBaseUrl || 'https://api.deepseek.com').slice(0, 300);
-  for (const key of ['aiEnabled', 'interactionEnabled', 'startupWeather', 'autoLocate', 'observeForeground', 'includeProfile', 'includeMemos']) {
+  config.voiceProfileId = String(config.voiceProfileId || 'fairy').slice(0, 80);
+  config.voiceEngineRoot = String(config.voiceEngineRoot || '').slice(0, 500);
+  config.voiceTimeoutSec = Math.max(30, Math.min(300, Number(config.voiceTimeoutSec) || 120));
+  if (!['off', 'observe', 'serious'].includes(config.foregroundMode)) {
+    config.foregroundMode = config.observeForeground ? 'observe' : 'off';
+  }
+  config.observeForeground = config.foregroundMode !== 'off';
+  config.reminderWaterMin = Math.max(30, Math.min(180, Number(config.reminderWaterMin) || 60));
+  config.reminderSedentaryMin = Math.max(30, Math.min(120, Number(config.reminderSedentaryMin) || 55));
+  config.seriousIntervalMin = Math.max(1, Math.min(30, Number(config.seriousIntervalMin) || 5));
+  config.seriousIdleSec = Math.max(60, Math.min(900, Number(config.seriousIdleSec) || 180));
+  if (!/^\d{2}:\d{2}$/.test(config.reminderSleepTime)) config.reminderSleepTime = '23:00';
+  if (!/^\d{2}:\d{2}$/.test(config.reminderFishOilTime)) config.reminderFishOilTime = '12:30';
+  if (!/^\d{2}:\d{2}$/.test(config.reminderMagnesiumTime)) config.reminderMagnesiumTime = '21:00';
+  for (const key of ['aiEnabled', 'interactionEnabled', 'startupWeather', 'autoLocate', 'observeForeground', 'includeProfile', 'includeMemos', 'voiceEnabled', 'voiceForceCpu', 'remindersEnabled', 'reminderWater', 'reminderSedentary', 'reminderSleep', 'reminderBreakfast', 'reminderLunch', 'reminderDinner', 'reminderFishOil', 'reminderMagnesium', 'reminderFitness', 'foregroundInteract']) {
     config[key] = Boolean(config[key]);
   }
 }
@@ -168,6 +210,8 @@ const WINDOW_MODES = {
 
 const store = createStore(DATA_DIR);
 const ai = createAi(DATA_DIR);
+const voiceEngine = new VoiceEngine({ dataDir: DATA_DIR, log });
+const reminderLibrary = new ReminderLibrary({ log });
 let profile = store.loadProfile();
 let memos = store.loadMemos();
 let runtime = store.loadRuntime();
@@ -182,9 +226,197 @@ let lastBubbleAt = 0;
 let lastForegroundSignature = '';
 let foregroundStartedAt = 0;
 let engineBusy = false;
+let reminderTimer = null;
+let reminderState = { date: '', fired: {}, lastWater: 0, lastSedentary: 0, fitnessAt: 0 };
+let seriousTimer = null;
+let seriousBusy = false;
+let seriousFocusSince = 0;
+let seriousNextEncourageAt = 0;
+let seriousLastState = 'off';
+let seriousLastForeground = null;
+let seriousStartedAt = 0;
+let seriousSelfRetry = 0;
+let seriousRecentLines = [];
+let recentForegroundLines = [];
+let seriousFallbackIndex = 0;
+const SERIOUS_FALLBACKS = [
+  '又摸鱼？你是想让我盯着你到几点？',
+  '这页挺好看，可惜跟正事一点关系都没有。',
+  '主人，别装忙了，屏幕都替你心虚。',
+  '再看下去，今天的计划又要变成明天的笑话了。',
+  '你是来工作的，还是来给推荐算法冲业绩的？',
+  '这专注力，风一吹就散了。',
+];
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const REMINDER_STATE_FILE = path.join(DATA_DIR, 'reminders.json');
+
+function loadReminderState() {
+  let state = { date: '', fired: {}, lastWater: 0, lastSedentary: 0, fitnessAt: 0 };
+  try {
+    if (fs.existsSync(REMINDER_STATE_FILE)) state = { ...state, ...JSON.parse(fs.readFileSync(REMINDER_STATE_FILE, 'utf8')) };
+  } catch {}
+  const today = todayKey();
+  if (state.date !== today) {
+    state = { date: today, fired: {}, lastWater: 0, lastSedentary: 0, fitnessAt: 0 };
+    saveReminderState(state);
+  }
+  return state;
+}
+
+function saveReminderState(state = reminderState) {
+  try {
+    fs.writeFileSync(REMINDER_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch (error) {
+    log(`reminder state save failed: ${error.message}`);
+  }
+}
+
+reminderState = loadReminderState();
+
+function clockMinutes(value) {
+  const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function nowMinutes(date = new Date()) {
+  return date.getHours() * 60 + date.getMinutes();
+}
+
+function inWindow(date, start, end) {
+  const value = nowMinutes(date);
+  if (value >= start && value < end) return true;
+  return start > end && (value >= start || value < end);
+}
+
+function reminderIdleSeconds() {
+  try { return powerMonitor.getSystemIdleTime(); } catch { return 0; }
+}
+
+function reminderCategoryEnabled(category) {
+  const map = {
+    water: 'reminderWater', sedentary: 'reminderSedentary', sleep: 'reminderSleep',
+    breakfast: 'reminderBreakfast', lunch: 'reminderLunch', dinner: 'reminderDinner',
+    fishoil: 'reminderFishOil', magnesium: 'reminderMagnesium', fitness: 'reminderFitness',
+  };
+  return Boolean(config.remindersEnabled && config[map[category]]);
+}
+
+function reminderOnce(category) {
+  return Boolean(reminderState.fired && reminderState.fired[category]);
+}
+
+function markReminderFired(category) {
+  reminderState.fired[category] = true;
+  saveReminderState();
+}
+
+async function deliverReminder(category, item) {
+  if (!item) return false;
+  if (engineBusy) return false;
+  if (Date.now() - lastBubbleAt < 60000) return false;
+  const voice = reminderLibrary.audio(item);
+  showInteraction(item.text, 'reminder', voice);
+  markReminderFired(category);
+  send('interaction:state', getInteractionState());
+  return true;
+}
+
+async function tickReminders() {
+  if (!config.remindersEnabled || !win || win.isDestroyed()) return;
+  const now = new Date();
+  const today = todayKey();
+  if (reminderState.date !== today) {
+    reminderState = { date: today, fired: {}, lastWater: 0, lastSedentary: 0, fitnessAt: 0 };
+    saveReminderState();
+  }
+  const idle = reminderIdleSeconds();
+  if (idle > 600) return;
+  reminderLibrary.load(voiceRoot());
+  if (!reminderLibrary.items.length) return;
+
+  const quiet = inQuietHours(now);
+  const water = Math.round(config.reminderWaterMin * 60000);
+  const sedentary = Math.round(config.reminderSedentaryMin * 60000);
+
+  if (!quiet && reminderCategoryEnabled('water') && inWindow(now, 510, 1290)) {
+    if (!reminderState.lastWater) reminderState.lastWater = Date.now();
+    if (Date.now() - Number(reminderState.lastWater || 0) >= water) {
+      const item = reminderLibrary.pick('water');
+      if (await deliverReminder('water', item)) {
+        reminderState.lastWater = Date.now();
+        saveReminderState();
+        return;
+      }
+    }
+  }
+
+  if (!quiet && reminderCategoryEnabled('sedentary') && inWindow(now, 540, 1290)) {
+    if (!reminderState.lastSedentary) reminderState.lastSedentary = Date.now();
+    if (Date.now() - Number(reminderState.lastSedentary || 0) >= sedentary) {
+      const item = reminderLibrary.pick('sedentary');
+      if (await deliverReminder('sedentary', item)) {
+        reminderState.lastSedentary = Date.now();
+        saveReminderState();
+        return;
+      }
+    }
+  }
+
+  const meals = [
+    ['breakfast', 450, 540],
+    ['lunch', 690, 780],
+    ['dinner', 1050, 1170],
+  ];
+  if (!quiet) {
+    for (const [category, start, end] of meals) {
+      if (reminderCategoryEnabled(category) && !reminderOnce(category) && inWindow(now, start, end)) {
+        const item = reminderLibrary.pick(category);
+        if (await deliverReminder(category, item)) return;
+      }
+    }
+  }
+
+  if (reminderCategoryEnabled('sleep') && !reminderOnce('sleep')) {
+    const target = clockMinutes(config.reminderSleepTime);
+    if (target != null && nowMinutes(now) >= target && nowMinutes(now) <= target + 20) {
+      const item = reminderLibrary.pick('sleep');
+      if (await deliverReminder('sleep', item)) return;
+    }
+  }
+
+  const supplements = [
+    ['fishoil', 'reminderFishOilTime'],
+    ['magnesium', 'reminderMagnesiumTime'],
+  ];
+  for (const [category, key] of supplements) {
+    if (reminderCategoryEnabled(category) && !reminderOnce(category)) {
+      const target = clockMinutes(config[key]);
+      if (target != null && nowMinutes(now) >= target && nowMinutes(now) <= target + 10) {
+        const item = reminderLibrary.pick(category);
+        if (await deliverReminder(category, item)) return;
+      }
+    }
+  }
+
+  if (!quiet && reminderCategoryEnabled('fitness') && !reminderOnce('fitness')) {
+    if (!reminderState.fitnessAt) {
+      reminderState.fitnessAt = Date.now() + (600 + Math.floor(Math.random() * 660)) * 60000;
+      saveReminderState();
+    }
+    if (Date.now() >= Number(reminderState.fitnessAt || 0)) {
+      if (nowMinutes(now) >= 600 && nowMinutes(now) <= 1260) {
+        const item = reminderLibrary.pick('fitness');
+        if (await deliverReminder('fitness', item)) return;
+      } else if (nowMinutes(now) > 1260) {
+        markReminderFired('fitness');
+      }
+    }
+  }
 }
 
 function cpuSnapshot() {
@@ -299,18 +531,14 @@ function inQuietHours(now = new Date()) {
 }
 
 function perDayLimit() {
-  if (config.frequency === 'off') return 0;
-  if (config.frequency === 'low') return 1;
-  if (config.frequency === 'high') return 3;
-  if (config.frequency === 'custom') return Math.max(1, Math.min(5, Number(config.customPerDay) || 2));
-  return 2;
+  return Number.POSITIVE_INFINITY;
 }
 
 function minGapMs() {
   if (config.frequency === 'low') return 180 * 60 * 1000;
-  if (config.frequency === 'high') return 60 * 60 * 1000;
-  if (config.frequency === 'custom') return Math.max(30, Number(config.customMinGapMin) || 90) * 60 * 1000;
-  return 90 * 60 * 1000;
+  if (config.frequency === 'medium') return 60 * 60 * 1000;
+  if (config.frequency === 'high') return 15 * 60 * 1000;
+  return 120 * 60 * 1000;
 }
 
 function resetRuntimeIfNewDay() {
@@ -499,6 +727,12 @@ function getInteractionState() {
       maskedKey: ai.maskedKey(),
       enabled: config.aiEnabled,
     },
+    foregroundMode: config.foregroundMode,
+    seriousState: seriousLastState,
+    seriousFocusMin: seriousFocusSince ? Math.round((Date.now() - seriousFocusSince) / 60000) : 0,
+    seriousForeground: seriousLastForeground,
+    remindersEnabled: config.remindersEnabled,
+    reminderCounts: reminderLibrary.counts(),
     lastForeground: runtime.lastForeground.slice(-3),
   };
 }
@@ -512,13 +746,13 @@ async function generateInteractionText(kind, context) {
     profile,
     memos: context.memos,
     foreground: context.foreground,
-    recentLines: runtime.recentLines,
+    recentLines: kind === 'foreground' ? recentForegroundLines : runtime.recentLines,
     includeProfile: config.includeProfile,
     includeMemos: config.includeMemos,
   });
   let text = built.template;
   let source = 'template';
-  if (config.aiEnabled && ai.hasStoredKey() && runtime.aiCalls < config.maxAiCallsPerDay) {
+  if (config.aiEnabled && ai.hasStoredKey()) {
     try {
       const raw = await ai.generate({ system: built.system, user: built.user }, config);
       const clean = persona.sanitizeAiText(raw);
@@ -535,15 +769,19 @@ async function generateInteractionText(kind, context) {
   return { text, source, built };
 }
 
-function showInteraction(text, kind) {
+function showInteraction(text, kind, voice = null) {
   if (!win || win.isDestroyed() || !text) return;
   lastBubbleAt = Date.now();
   runtime.lastBubbleAt = lastBubbleAt;
   runtime.recentLines.push(text);
   runtime.recentLines = runtime.recentLines.slice(-16);
+  if (kind === 'foreground') {
+    recentForegroundLines.push(text);
+    recentForegroundLines = recentForegroundLines.slice(-6);
+  }
   saveRuntime();
   win.showInactive();
-  send('interaction:show', { text, kind, at: lastBubbleAt });
+  send('interaction:show', { text, kind, at: lastBubbleAt, voice });
 }
 
 async function triggerInteraction(kind, options = {}) {
@@ -567,14 +805,34 @@ async function triggerInteraction(kind, options = {}) {
         : relevantMemos('random', now, 2);
     }
     const foreground = options.foreground || (config.observeForeground ? foregroundContext : null);
+    let enrichedForeground = foreground;
+    if (kind === 'foreground' && foreground && foreground.hwnd) {
+      const page = await pageContextFor({ process: foreground.process, hwnd: foreground.hwnd });
+      if (page) enrichedForeground = { ...foreground, ...page };
+    }
     const generated = await generateInteractionText(kind, {
       now,
       location,
       weather: currentWeather,
       memos: selectedMemos,
-      foreground,
+      foreground: enrichedForeground,
     });
-    showInteraction(generated.text, kind);
+    let voice = null;
+    if (config.voiceEnabled) {
+      try {
+        const root = voiceRoot();
+        voice = await voiceEngine.synthesize({
+          root,
+          profileId: config.voiceProfileId,
+          text: generated.text,
+          timeoutMs: config.voiceTimeoutSec * 1000,
+          forceCpu: config.voiceForceCpu,
+        });
+      } catch (error) {
+        log(`voice synthesis failed: ${error.message}`);
+      }
+    }
+    showInteraction(generated.text, kind, voice);
     return {
       ok: true,
       text: generated.text,
@@ -582,6 +840,7 @@ async function triggerInteraction(kind, options = {}) {
       kind,
       weather: currentWeather,
       location,
+      voice: voice ? { cached: voice.cached, profile: voice.profile } : null,
       state: getInteractionState(),
     };
   } catch (error) {
@@ -628,8 +887,8 @@ function scheduleStartupWeather() {
 
 function scheduleNextRandom() {
   const gap = minGapMs();
-  const jitter = (25 + Math.random() * 50) * 60 * 1000;
-  nextRandomAt = Date.now() + Math.max(gap, jitter);
+  const jitter = gap * (0.03 + Math.random() * 0.07);
+  nextRandomAt = Date.now() + gap + jitter;
 }
 
 async function tickInteractions() {
@@ -651,8 +910,7 @@ async function tickInteractions() {
     return;
   }
 
-  if (perDayLimit() === 0) return;
-  if (runtime.randomCount >= perDayLimit()) return;
+  if (config.frequency === 'off') return;
   if (Date.now() - runtime.lastRandomAt < minGapMs()) return;
   if (Date.now() < nextRandomAt) return;
   if (Date.now() - lastBubbleAt < 8 * 60 * 1000) return;
@@ -689,17 +947,22 @@ async function pollForeground() {
     const signature = `${info.process}|${info.title}`;
     if (signature === lastForegroundSignature) return;
     lastForegroundSignature = signature;
-    foregroundContext = { ...friendly, at: Date.now() };
+    foregroundContext = { ...friendly, process: info.process, hwnd: info.hwnd, at: Date.now() };
     runtime.lastForeground.push({ ...foregroundContext });
     runtime.lastForeground = runtime.lastForeground.slice(-8);
     saveRuntime();
     send('interaction:state', getInteractionState());
+    if (config.foregroundMode === 'serious' && !seriousBusy) {
+      setTimeout(() => seriousTick(false).catch(() => {}), 600);
+    }
 
     const now = Date.now();
     if (
-      config.interactionEnabled
+      config.foregroundMode === 'observe'
+      && config.foregroundInteract
+      && config.frequency !== 'off'
+      && config.interactionEnabled
       && !inQuietHours(new Date())
-      && runtime.randomCount < perDayLimit()
       && now - foregroundStartedAt > 10 * 60 * 1000
       && now - lastBubbleAt > 30 * 60 * 1000
       && now - runtime.lastRandomAt > 10 * 60 * 1000
@@ -730,14 +993,29 @@ function startForegroundWatcher() {
 }
 
 function refreshInteractionEngine() {
+  reminderLibrary.load(voiceRoot());
   startForegroundWatcher();
+  startReminderEngine();
+  startSeriousEngine();
   scheduleNextRandom();
+}
+
+function startReminderEngine() {
+  clearInterval(reminderTimer);
+  reminderTimer = setInterval(() => tickReminders().catch((error) => log(`reminder tick: ${error.message}`)), 15 * 1000);
+}
+
+function stopReminderEngine() {
+  clearInterval(reminderTimer);
+  reminderTimer = null;
 }
 
 function startInteractionEngine() {
   clearInterval(interactionTimer);
   interactionTimer = setInterval(() => tickInteractions().catch((error) => log(`interaction tick: ${error.message}`)), 60 * 1000);
   setTimeout(() => tickInteractions().catch(() => {}), 3000);
+  startReminderEngine();
+  setTimeout(() => tickReminders().catch(() => {}), 5000);
   scheduleStartupWeather();
   refreshInteractionEngine();
 }
@@ -746,6 +1024,8 @@ function stopInteractionEngine() {
   clearInterval(interactionTimer);
   clearTimeout(startupWeatherTimer);
   stopForegroundWatcher();
+  stopReminderEngine();
+  stopSeriousEngine();
   interactionTimer = null;
   startupWeatherTimer = null;
   startupWeatherDueAt = 0;
@@ -946,9 +1226,21 @@ let boundsGuardUntil = 0;
 let positionSaveTimer = null;
 let dragOrigin = null;
 
-function setWindowMode(mode) {
+function setWindowMode(mode, preserveAnchor = true) {
   if (!win || win.isDestroyed()) return;
   const next = WINDOW_MODES[mode] ? mode : 'collapsed';
+  // Morph around the window's current center instead of a stale saved anchor.
+  if (preserveAnchor) {
+    try {
+      const current = win.getBounds();
+      if (current.width > 0 && current.height > 0) {
+        config.position = {
+          cx: Math.round(current.x + current.width / 2),
+          y: Math.round(current.y),
+        };
+      }
+    } catch {}
+  }
   windowMode = next;
   boundsGuardUntil = Date.now() + 420;
   win.setBounds(boundsFor(next));
@@ -990,6 +1282,7 @@ function createWindow() {
       nodeIntegration: false,
       backgroundThrottling: false,
       spellcheck: false,
+      autoplayPolicy: 'no-user-gesture-required',
     },
   });
 
@@ -1142,7 +1435,7 @@ function rebuildTrayMenu() {
       click: () => {
         config.position = null;
         saveConfig();
-        setWindowMode('collapsed');
+        setWindowMode('collapsed', false);
         if (win) {
           win.showInactive();
           send('island:blur');
@@ -1160,11 +1453,261 @@ function rebuildTrayMenu() {
   tray.setContextMenu(menu);
 }
 
+function voiceRoot() {
+  const found = voiceEngine.findRoot(ROOT, config.voiceEngineRoot);
+  if (found && found !== config.voiceEngineRoot) {
+    config.voiceEngineRoot = found;
+    saveConfig();
+  }
+  return found;
+}
+
+function parseFocusResult(raw) {
+  const text = String(raw || '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(text.slice(start, end + 1));
+    const focus = parsed.focus === 'distraction' ? 'distraction' : 'work';
+    return {
+      focus,
+      line: String(parsed.line || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function synthesizeSeriousVoice(line) {
+  if (!config.voiceEnabled || !line) return null;
+  try {
+    return await voiceEngine.synthesize({
+      root: voiceRoot(),
+      profileId: config.voiceProfileId,
+      text: line,
+      timeoutMs: config.voiceTimeoutSec * 1000,
+      forceCpu: config.voiceForceCpu,
+    });
+  } catch (error) {
+    log(`serious voice failed: ${error.message}`);
+    return null;
+  }
+}
+
+async function currentForegroundInfo() {
+  const info = await runHelper(['foreground'], 2500);
+  if (!info || !info.ok) return null;
+  return info;
+}
+
+async function underlayForegroundInfo() {
+  try {
+    const info = await runHelper(['underlay'], 2500);
+    return info && info.ok ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+async function pageContextFor(info) {
+  if (!info || !info.hwnd) return null;
+  if (!/msedge|chrome|brave|firefox/i.test(String(info.process || ''))) return null;
+  try {
+    const context = await runHelper(['context', String(info.hwnd)], 5000);
+    if (!context || !context.ok) return null;
+    return {
+      url: String(context.url || '').slice(0, 160),
+      hints: Array.isArray(context.hints) ? context.hints.slice(0, 8).map((item) => String(item).slice(0, 80)) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function recentForegroundFallback() {
+  const candidates = [seriousLastForeground, foregroundContext, ...runtime.lastForeground.slice().reverse()];
+  for (const item of candidates) {
+    if (!item || !item.app || Date.now() - Number(item.at || 0) > 30 * 60 * 1000) continue;
+    if (isSensitiveTitle(item.title)) continue;
+    return { app: item.app, title: item.title || '', at: Number(item.at) || Date.now() };
+  }
+  return null;
+}
+
+async function classifySeriousForeground(friendly, page = null) {
+  if (page && Array.isArray(page.hints) && page.hints.length) {
+    friendly = { ...friendly, hint: page.hints[0] };
+    if (seriousLastForeground && seriousLastForeground.app === friendly.app) {
+      seriousLastForeground = { ...seriousLastForeground, hint: page.hints[0] };
+    }
+  }
+  const raw = await ai.classifyFocus({
+    app: friendly.app,
+    title: friendly.title,
+    time: new Date().toLocaleString('zh-CN', { hour12: false }),
+    url: page && page.url,
+    pageHints: page && page.hints,
+    recentLines: seriousRecentLines,
+  }, config);
+  const result = parseFocusResult(raw);
+  if (!result) {
+    seriousLastState = 'unknown';
+    send('interaction:state', getInteractionState());
+    return;
+  }
+  if (result.focus === 'distraction') {
+    seriousFocusSince = 0;
+    let line = result.line || '';
+    if (!line || seriousRecentLines.includes(line) || /记得休息|注意休息|早点休息|追剧时间到/.test(line)) {
+      line = SERIOUS_FALLBACKS[seriousFallbackIndex % SERIOUS_FALLBACKS.length];
+      seriousFallbackIndex += 1;
+    }
+    seriousRecentLines.push(line);
+    seriousRecentLines = seriousRecentLines.slice(-6);
+    const voice = await synthesizeSeriousVoice(line);
+    showInteraction(line, 'serious', voice);
+    seriousLastState = 'distraction';
+    send('interaction:state', getInteractionState());
+    return;
+  }
+  if (!seriousFocusSince) seriousFocusSince = Date.now();
+  seriousLastState = 'work';
+  send('interaction:state', getInteractionState());
+  if (Date.now() - seriousFocusSince >= 60 * 60 * 1000) {
+    let line = '';
+    try {
+      line = String(await ai.encourage({
+        app: friendly.app,
+        minutes: Math.round((Date.now() - seriousFocusSince) / 60000),
+        recentLines: seriousRecentLines,
+      }, config)).replace(/\s+/g, ' ').trim().slice(0, 80);
+    } catch (error) {
+      log(`serious encourage failed: ${error.message}`);
+    }
+    if (line) {
+      seriousRecentLines.push(line);
+      seriousRecentLines = seriousRecentLines.slice(-6);
+      const voice = await synthesizeSeriousVoice(line);
+      showInteraction(line, 'serious', voice);
+      seriousFocusSince = Date.now();
+      send('interaction:state', getInteractionState());
+    }
+  }
+}
+
+async function readForegroundFresh() {
+  if (!win || win.isDestroyed()) return currentForegroundInfo();
+  try { win.hide(); } catch {}
+  await delay(420);
+  try {
+    let info = await currentForegroundInfo();
+    if (!info
+      || /fairyisland/i.test(String(info.process || ''))
+      || /^(explorer|desktop|program manager|searchhost|startmenuexperiencehost)$/i.test(String(info.process || ''))) {
+      info = await underlayForegroundInfo();
+    }
+    return info;
+  } finally {
+    try { win.showInactive(); } catch {}
+  }
+}
+
+async function seriousTick(manual = false) {
+  if (config.foregroundMode !== 'serious' || seriousBusy) return;
+  seriousBusy = true;
+  try {
+    if (manual) seriousRecentLines = [];
+    const now = new Date();
+    const idle = reminderIdleSeconds();
+    if (idle >= config.seriousIdleSec) {
+      seriousLastState = 'away';
+      seriousLastForeground = null;
+      seriousFocusSince = 0;
+      send('interaction:state', getInteractionState());
+      return;
+    }
+    const info = manual ? await readForegroundFresh() : await currentForegroundInfo();
+    if (!info) {
+      seriousLastState = 'away';
+      seriousLastForeground = null;
+      seriousFocusSince = 0;
+      send('interaction:state', getInteractionState());
+      return;
+    }
+    const process = String(info.process || '');
+    const title = String(info.title || '');
+    if (/fairyisland/i.test(process) || title === 'Fairy Island') {
+      seriousLastState = 'self';
+      seriousFocusSince = 0;
+      if (Date.now() - seriousStartedAt < 30000 && seriousSelfRetry < 5) {
+        seriousSelfRetry += 1;
+        setTimeout(() => seriousTick(manual).catch(() => {}), 5000);
+      }
+      send('interaction:state', getInteractionState());
+      return;
+    }
+    if (isSensitiveTitle(title)) {
+      seriousLastState = 'privacy';
+      seriousLastForeground = { app: '隐私窗口', title: '', at: Date.now() };
+      seriousFocusSince = 0;
+      send('interaction:state', getInteractionState());
+      return;
+    }
+    if (/^(explorer|desktop|program manager|searchhost|startmenuexperiencehost)$/i.test(process)) {
+      seriousLastState = 'away';
+      seriousLastForeground = null;
+      seriousFocusSince = 0;
+      send('interaction:state', getInteractionState());
+      return;
+    }
+    const friendly = friendlyForeground(process, title);
+    seriousLastForeground = { app: friendly.app, title: friendly.title, at: Date.now() };
+    send('interaction:state', getInteractionState());
+    seriousLastState = 'checking';
+    await classifySeriousForeground(seriousLastForeground, await pageContextFor(info));
+  } catch (error) {
+    log(`serious tick failed: ${error.message}`);
+  } finally {
+    seriousBusy = false;
+  }
+}
+
+function startSeriousEngine() {
+  clearInterval(seriousTimer);
+  seriousTimer = null;
+  seriousFocusSince = 0;
+  seriousLastForeground = null;
+  seriousStartedAt = Date.now();
+  seriousSelfRetry = 0;
+  seriousRecentLines = [];
+  seriousFallbackIndex = 0;
+  if (config.foregroundMode !== 'serious') return;
+  seriousTimer = setInterval(() => seriousTick(false).catch(() => {}), Math.max(1, config.seriousIntervalMin) * 60 * 1000);
+  setTimeout(() => seriousTick(false).catch(() => {}), 4000);
+}
+
+function stopSeriousEngine() {
+  clearInterval(seriousTimer);
+  seriousTimer = null;
+  seriousBusy = false;
+  seriousFocusSince = 0;
+  seriousLastForeground = null;
+  seriousLastState = 'off';
+}
+
 function publicConfig() {
+  const root = voiceRoot();
   return {
     ...config,
     autoLaunch: getAutoLaunch(),
     packaged: app.isPackaged,
+    voice: {
+      enabled: Boolean(config.voiceEnabled),
+      profileId: config.voiceProfileId,
+      engineFound: Boolean(root),
+      profiles: root ? voiceEngine.catalog(root) : [],
+    },
   };
 }
 
@@ -1518,6 +2061,75 @@ function handleAction(name, payload) {
         error: error.message,
         code: error.code || 'AI_ERROR',
       }));
+    case 'voice.profiles': {
+      const root = voiceRoot();
+      return Promise.resolve({
+        ok: Boolean(root),
+        engineRoot: root,
+        profiles: root ? voiceEngine.catalog(root) : [],
+      });
+    }
+    case 'voice.status': {
+      const root = voiceRoot();
+      return Promise.resolve({
+        ok: Boolean(root),
+        engineRoot: root,
+        enabled: Boolean(config.voiceEnabled),
+        profileId: config.voiceProfileId,
+        profiles: root ? voiceEngine.catalog(root) : [],
+      });
+    }
+    case 'voice.test': {
+      const root = voiceRoot();
+      const text = String((payload && payload.text) || '你好，我是Fairy。').slice(0, 120);
+      return voiceEngine.synthesize({
+        root,
+        profileId: config.voiceProfileId,
+        text,
+        timeoutMs: config.voiceTimeoutSec * 1000,
+        forceCpu: config.voiceForceCpu,
+      }).then((voice) => ({ ok: true, voice })).catch((error) => ({ ok: false, error: error.message }));
+    }
+    case 'reminders.test': {
+      reminderLibrary.load(voiceRoot());
+      const category = String((payload && payload.category) || 'water');
+      const item = reminderLibrary.pick(category);
+      if (!item) return Promise.resolve({ ok: false, error: '没有可用的提醒语音' });
+      const voice = reminderLibrary.audio(item);
+      showInteraction(item.text, 'reminder', voice);
+      return Promise.resolve({ ok: true, text: item.text, voice });
+    }
+    case 'serious.tick': {
+      if (config.foregroundMode !== 'serious') {
+        return Promise.resolve({ ok: false, error: '请先开启超级认真模式' });
+      }
+      return seriousTick(true).then(() => ({ ok: true, state: getInteractionState() }));
+    }
+    case 'serious.preview': {
+      return (async () => {
+        const app = String((payload && payload.app) || '').slice(0, 120);
+        const title = String((payload && payload.title) || '').slice(0, 240);
+        if (!app || !title) return { ok: false, error: '缺少应用名或标题' };
+        const raw = await ai.classifyFocus({
+          app,
+          title,
+          time: new Date().toLocaleString('zh-CN', { hour12: false }),
+          recentLines: seriousRecentLines,
+        }, config);
+        const parsed = parseFocusResult(raw);
+        if (parsed && parsed.focus === 'distraction') {
+          let line = parsed.line || '';
+          if (!line || seriousRecentLines.includes(line) || /记得休息|注意休息|早点休息|追剧时间到/.test(line)) {
+            line = SERIOUS_FALLBACKS[seriousFallbackIndex % SERIOUS_FALLBACKS.length];
+            seriousFallbackIndex += 1;
+          }
+          seriousRecentLines.push(line);
+          seriousRecentLines = seriousRecentLines.slice(-6);
+          return { ok: true, raw, parsed, line };
+        }
+        return { ok: true, raw, parsed };
+      })();
+    }
     case 'profile.get':
       return Promise.resolve({ ok: true, profile });
     case 'profile.save':
@@ -1567,12 +2179,33 @@ function handleAction(name, payload) {
         now: new Date(),
         manual: true,
       }).then((result) => ({ ...result, state: getInteractionState() }));
+    case 'foreground.test': {
+      return (async () => {
+        const info = await readForegroundFresh();
+        let friendly = null;
+        if (info) {
+          const process = String(info.process || '');
+          const title = String(info.title || '');
+          if (!isSensitiveTitle(title) && !/fairyisland/i.test(process) && !/^(explorer|desktop|program manager|searchhost|startmenuexperiencehost)$/i.test(process)) {
+            friendly = friendlyForeground(process, title);
+          }
+        }
+        if (!friendly) return { ok: false, error: '没有读到有效前台窗口，请先切到目标应用再试' };
+        recentForegroundLines = [];
+        const result = await triggerInteraction('foreground', {
+          now: new Date(),
+          foreground: { process: info.process, hwnd: info.hwnd, ...friendly, at: Date.now() },
+          manual: true,
+        });
+        return { ...result, state: getInteractionState() };
+      })();
+    }
     case 'app.restart':
       return restartApp().then(() => ({ ok: true }));
     case 'window.resetPosition':
       config.position = null;
       saveConfig();
-      setWindowMode('collapsed');
+      setWindowMode('collapsed', false);
       return Promise.resolve({ ok: true, config: publicConfig() });
     case 'app.quit':
       setTimeout(() => app.quit(), 120);
@@ -1646,13 +2279,36 @@ ipcMain.handle('config:update', async (_event, patch) => {
     'bootAnimation', 'showSeconds', 'hoverPreview', 'reducedMotion',
     'aiEnabled', 'interactionEnabled', 'startupWeather', 'autoLocate',
     'observeForeground', 'includeProfile', 'includeMemos',
+    'voiceEnabled', 'voiceForceCpu', 'remindersEnabled',
+    'reminderWater', 'reminderSedentary', 'reminderSleep',
+    'reminderBreakfast', 'reminderLunch', 'reminderDinner',
+    'reminderFishOil', 'reminderMagnesium', 'reminderFitness',
+    'foregroundInteract',
   ]) {
     if (key in source) config[key] = Boolean(source[key]);
+  }
+  if (typeof source.foregroundMode === 'string' && ['off', 'observe', 'serious'].includes(source.foregroundMode)) {
+    config.foregroundMode = source.foregroundMode;
+    config.observeForeground = source.foregroundMode !== 'off';
+  }
+  if ('reminderWaterMin' in source) config.reminderWaterMin = Math.max(30, Math.min(180, Number(source.reminderWaterMin) || 60));
+  if ('reminderSedentaryMin' in source) config.reminderSedentaryMin = Math.max(30, Math.min(120, Number(source.reminderSedentaryMin) || 55));
+  for (const key of ['reminderSleepTime', 'reminderFishOilTime', 'reminderMagnesiumTime']) {
+    if (typeof source[key] === 'string' && /^\d{2}:\d{2}$/.test(source[key])) config[key] = source[key];
+  }
+  if (typeof source.voiceProfileId === 'string' && source.voiceProfileId.trim()) {
+    config.voiceProfileId = source.voiceProfileId.trim().slice(0, 80);
+  }
+  if (typeof source.voiceEngineRoot === 'string') {
+    config.voiceEngineRoot = source.voiceEngineRoot.trim().slice(0, 500);
+  }
+  if ('voiceTimeoutSec' in source) {
+    config.voiceTimeoutSec = Math.max(30, Math.min(300, Number(source.voiceTimeoutSec) || 120));
   }
   if (typeof source.theme === 'string' && ['fairy', 'system', 'light', 'violet'].includes(source.theme)) {
     config.theme = source.theme;
   }
-  if (typeof source.frequency === 'string' && ['off', 'low', 'standard', 'high', 'custom'].includes(source.frequency)) {
+  if (typeof source.frequency === 'string' && ['off', 'low', 'standard', 'medium', 'high'].includes(source.frequency)) {
     config.frequency = source.frequency;
     nextRandomAt = 0;
   }
@@ -1693,10 +2349,28 @@ ipcMain.on('window:drag-move', (_event, payload) => {
   const dx = Number(payload && payload.dx) || 0;
   const dy = Number(payload && payload.dy) || 0;
   win.setPosition(Math.round(dragOrigin[0] + dx), Math.round(dragOrigin[1] + dy));
+  try {
+    const bounds = win.getBounds();
+    config.position = {
+      cx: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y),
+    };
+  } catch {}
 });
 
 ipcMain.on('window:drag-end', () => {
   dragOrigin = null;
+  if (win && !win.isDestroyed()) {
+    try {
+      const bounds = win.getBounds();
+      config.position = {
+        cx: Math.round(bounds.x + bounds.width / 2),
+        y: Math.round(bounds.y),
+      };
+      clearTimeout(positionSaveTimer);
+      saveConfig();
+    } catch {}
+  }
 });
 
 ipcMain.on('window:mode', (_event, mode) => {
@@ -1779,6 +2453,7 @@ app.on('before-quit', (event) => {
   (async () => {
     try {
       stopInteractionEngine();
+      voiceEngine.stop();
       globalShortcut.unregisterAll();
       await stopTaskbarGuard(true);
     } catch (error) {

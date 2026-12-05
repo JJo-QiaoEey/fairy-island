@@ -10,3 +10,7 @@ Thumbs.db
 .vscode/
 out/
 build/
+_voice-engine/
+*.ckpt
+*.pth
+*.wav
