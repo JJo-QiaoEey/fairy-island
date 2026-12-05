@@ -387,6 +387,8 @@ function tickClock() {
   const week = weekdayName(now.getDay());
   const miniWeek = $('#miniWeek');
   if (miniWeek) miniWeek.textContent = week;
+  const compactDate = $('#compactDate');
+  if (compactDate) compactDate.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${week}`;
   const date = $('#heroDate');
   if (date) date.textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${week}`;
   const greeting = $('#greeting');
@@ -412,10 +414,17 @@ function updateBattery(battery) {
 
 function updateNetwork(online) {
   const chip = $('#networkChip');
-  if (!chip) return;
-  const value = chip.querySelector('b');
-  if (value) value.textContent = online ? '在线' : '离线';
-  chip.classList.toggle('is-offline', !online);
+  if (chip) {
+    const value = chip.querySelector('b');
+    if (value) value.textContent = online ? '在线' : '离线';
+    chip.classList.toggle('is-offline', !online);
+  }
+  const signal = $('#compactSignal');
+  if (signal) {
+    signal.classList.toggle('is-offline', !online);
+    signal.title = online ? '网络在线' : '网络离线';
+    signal.setAttribute('aria-label', signal.title);
+  }
 }
 
 function formatUptime(seconds) {

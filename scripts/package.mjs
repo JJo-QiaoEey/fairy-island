@@ -14,7 +14,7 @@ const appPaths = await packager({
   asar: false,
   prune: true,
   icon: path.join(root, 'assets', 'icon.ico'),
-  appVersion: '1.1.2',
+  appVersion: '1.1.3',
   appCopyright: 'Fairy Island contributors. Fairy / ZZZ belong to miHoYo.',
   electronVersion: '45.5.0',
   ignore: [
@@ -37,7 +37,7 @@ const appPaths = await packager({
 });
 
 for (const appPath of appPaths) {
-  const guide = `Fairy Ⅲ 灵动岛 v1.1.2
+  const guide = `Fairy Ⅲ 灵动岛 v1.1.3
 ================
 
 1. 双击 FairyIsland.exe 运行。

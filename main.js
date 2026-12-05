@@ -16,7 +16,7 @@ const persona = require('./lib/persona');
 const { createAi, AiError } = require('./lib/ai');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -160,7 +160,7 @@ let trayMenu = null;
 let windowMode = 'collapsed';
 
 const WINDOW_MODES = {
-  collapsed: { width: 190, height: 86 },
+  collapsed: { width: 230, height: 92 },
   bubble: { width: 480, height: 190 },
   boot: { width: 680, height: 390 },
   expanded: { width: 800, height: 660 },
