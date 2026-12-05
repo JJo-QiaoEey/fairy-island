@@ -319,6 +319,9 @@ internal static class Program
                 case "windows":
                     WriteLine(WindowsJson());
                     return 0;
+                case "foreground":
+                    WriteLine(ForegroundJson());
+                    return 0;
                 case "toolwindow":
                     WriteLine(SetToolWindow(args.Length > 1 ? args[1] : "") ? "{\"ok\":true}" : "{\"ok\":false}");
                     return 0;
@@ -741,6 +744,22 @@ internal static class Program
             return true;
         }, IntPtr.Zero);
         return "[" + string.Join(",", items.ToArray()) + "]";
+    }
+
+    private static string ForegroundJson()
+    {
+        IntPtr hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero)
+            return "{\"ok\":false,\"hwnd\":\"0\",\"title\":\"\",\"process\":\"\"}";
+        int len = GetWindowTextLength(hwnd);
+        StringBuilder title = new StringBuilder(Math.Max(len + 2, 2));
+        GetWindowText(hwnd, title, title.Capacity);
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        string process = "";
+        try { process = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        return "{\"ok\":true,\"hwnd\":\"" + hwnd.ToInt64() + "\",\"title\":" + Quote(title.ToString().Trim())
+            + ",\"process\":" + Quote(process) + "}";
     }
 
     private static string ClassName(IntPtr hwnd)

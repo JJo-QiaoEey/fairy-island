@@ -8,10 +8,13 @@ const EVENTS = new Set([
   'taskbar:error',
   'island:blur',
   'island:expand',
+  'island:toggle',
   'island:view',
   'config:changed',
   'system:accent',
   'system:dark',
+  'interaction:show',
+  'interaction:state',
 ]);
 
 contextBridge.exposeInMainWorld('fairy', {

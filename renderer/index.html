@@ -9,7 +9,7 @@
 </head>
 <body>
   <main id="stage">
-    <section id="island" data-expanded="false" data-boot="false" data-view="home" data-mood="idle">
+    <section id="island" data-expanded="false" data-boot="false" data-bubble="false" data-view="home" data-mood="idle">
       <div class="island-aura" aria-hidden="true"></div>
       <div class="island-scan" aria-hidden="true"></div>
 
@@ -34,19 +34,19 @@
       </div>
 
       <div class="collapsed-bar" id="collapsedBar">
-        <div class="mini-eye" data-eye="mini" title="按住拖动灵动岛"></div>
-        <div class="mini-clock" title="按住拖动灵动岛">
+        <span class="compact-grip" id="compactGrip" title="按住拖动灵动岛" aria-hidden="true"><i></i><i></i><i></i></span>
+        <button class="compact-time" id="compactTime" title="点击展开 Fairy，Ctrl+Alt+` 也可展开">
           <b id="miniTime">09:41</b>
-          <span id="miniWeek">周三</span>
+        </button>
+      </div>
+
+      <div class="bubble-panel" id="bubblePanel" aria-live="polite">
+        <div class="bubble-eye" data-eye="bubble"></div>
+        <div class="bubble-copy">
+          <div class="bubble-kicker">FAIRY Ⅲ · H.D.D CORE</div>
+          <p id="bubbleText"></p>
         </div>
-        <div class="mini-status">
-          <i class="live-dot"></i>
-          <span id="miniStatus">Fairy 在线</span>
-        </div>
-        <div class="mini-trail">
-          <span class="mini-battery" id="miniBattery">100%</span>
-          <svg class="mini-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
-        </div>
+        <button class="bubble-close" id="bubbleClose" title="关闭提示" aria-label="关闭提示">×</button>
       </div>
 
       <div class="expanded-panel" id="expandedPanel">
@@ -204,9 +204,10 @@
               </div>
               <div class="settings-note">
                 <b>Win 键仍然是系统键。</b> 任务栏隐藏时，单按 Win 由 Fairy 的键盘守卫捕获并唤出任务栏；Win+E、Win+D 等组合键不受影响。<br>
-                按住收缩态的眼徽或时间可拖动整个灵动岛，位置会自动记住；在下方“复位位置”可回到顶部中央。
+                按住收缩态左侧拖动点可移动灵动岛，位置会自动记住；点击时间区域或按快捷键展开。下方“复位位置”可回到顶部中央。
               </div>
               <div class="settings-actions">
+                <button class="action-button" id="openAIView">AI 与互动</button>
                 <button class="action-button" id="restartApp">重新启动</button>
                 <button class="action-button" id="resetPosition">复位位置</button>
                 <button class="action-button is-danger" id="quitApp">退出并恢复任务栏</button>
@@ -214,6 +215,111 @@
               <div class="settings-about">
                 <span>FAIRY Ⅲ · H.D.D CORE</span>
                 <span id="dataPath">数据目录</span>
+              </div>
+            </div>
+          </div>
+          <div class="view view-ai" id="aiView" hidden>
+            <div class="subview-head">
+              <button class="back-button" id="aiBack" aria-label="返回">
+                <svg viewBox="0 0 20 20"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+              </button>
+              <div>
+                <h2>AI 与互动</h2>
+                <p>DEEPSEEK · WEATHER · SCHEDULE</p>
+              </div>
+            </div>
+            <div class="ai-scroll">
+              <section class="ai-block">
+                <div class="ai-block-head"><span>DeepSeek</span><small id="aiKeyState">未配置 Key</small></div>
+                <div class="ai-key-row">
+                  <input id="aiKey" type="password" placeholder="sk-...（只保存在本机）" autocomplete="off" spellcheck="false">
+                  <button class="mini-action" id="aiSaveKey">保存</button>
+                  <button class="mini-action" id="aiTestKey">测试</button>
+                  <button class="mini-action is-ghost" id="aiClearKey">清除</button>
+                </div>
+                <div class="ai-hint">Key 使用 Windows DPAPI 加密，不进入 config.json、日志或 GitHub。</div>
+                <div class="setting-row compact">
+                  <div><b>启用 AI 互动</b><span>关闭时使用本地 Fairy 模板</span></div>
+                  <button class="switch" data-config="aiEnabled" role="switch" aria-checked="false"><i></i></button>
+                </div>
+                <div class="setting-row compact">
+                  <div><b>允许 AI 读取用户画像</b><span>只发送称呼、工作时段、兴趣和备注摘要</span></div>
+                  <button class="switch" data-config="includeProfile" role="switch" aria-checked="true"><i></i></button>
+                </div>
+                <div class="setting-row compact">
+                  <div><b>允许 AI 读取备忘录</b><span>只发送即将到期或相关的 1–3 条</span></div>
+                  <button class="switch" data-config="includeMemos" role="switch" aria-checked="true"><i></i></button>
+                </div>
+                <div class="setting-row compact is-reserved">
+                  <div><b>Fairy 语音</b><span>预留功能；当前仅文本气泡，语音包后续导入</span></div>
+                  <span class="reserved-tag">未启用</span>
+                </div>
+              </section>
+
+              <section class="ai-block">
+                <div class="ai-block-head"><span>位置与天气</span><small id="locationState">未定位</small></div>
+                <div class="ai-key-row">
+                  <input id="cityInput" type="text" placeholder="城市，例如：上海" autocomplete="off">
+                  <button class="mini-action" id="locateCity">按城市定位</button>
+                  <button class="mini-action is-ghost" id="autoLocate">自动 IP</button>
+                </div>
+                <div class="ai-hint">自动定位只保存城市和经纬度，不保存原始 IP；代理/VPN 下可能定位不准，可手动覆盖。</div>
+                <div class="setting-row compact">
+                  <div><b>自动 IP 定位</b><span>启动时最多每 24 小时定位一次</span></div>
+                  <button class="switch" data-config="autoLocate" role="switch" aria-checked="true"><i></i></button>
+                </div>
+                <div class="setting-row compact">
+                  <div><b>首次开机 5 分钟天气</b><span>每天最多一次；没有天气时只报日期</span></div>
+                  <button class="switch" data-config="startupWeather" role="switch" aria-checked="true"><i></i></button>
+                </div>
+              </section>
+
+              <section class="ai-block">
+                <div class="ai-block-head"><span>互动频率</span><small id="interactionState">标准 · 2 次/天</small></div>
+                <div class="frequency-row" id="frequencyRow">
+                  <button class="freq-choice" data-frequency="off">关闭</button>
+                  <button class="freq-choice" data-frequency="low">低频</button>
+                  <button class="freq-choice" data-frequency="standard">标准</button>
+                  <button class="freq-choice" data-frequency="high">高频</button>
+                  <button class="freq-choice" data-frequency="custom">自定义</button>
+                </div>
+                <div class="ai-inline">
+                  <label>每天次数<input id="customPerDay" type="number" min="1" max="5" value="2"></label>
+                  <label>最小间隔(分)<input id="customMinGap" type="number" min="30" max="240" value="90"></label>
+                  <label>安静开始<input id="quietStart" type="time" value="22:30"></label>
+                  <label>安静结束<input id="quietEnd" type="time" value="08:00"></label>
+                </div>
+                <div class="setting-row compact">
+                  <div><b>前台感知</b><span>只读应用名/窗口标题，不截图、不读剪贴板/键盘；点评最多 1 次/30 分钟</span></div>
+                  <button class="switch" data-config="observeForeground" role="switch" aria-checked="false"><i></i></button>
+                </div>
+              </section>
+
+              <section class="ai-block">
+                <div class="ai-block-head"><span>用户画像</span><small>AI 只读</small></div>
+                <div class="ai-inline">
+                  <label>称呼<input id="profileAddress" type="text" placeholder="主人"></label>
+                  <label>工作开始<input id="workStart" type="time" value="09:00"></label>
+                  <label>工作结束<input id="workEnd" type="time" value="18:00"></label>
+                </div>
+                <label class="ai-field">备注<textarea id="profileNotes" rows="2" placeholder="例如：最近在准备考试；不要提醒我喝水太频繁。"></textarea></label>
+                <button class="mini-action" id="saveProfile">保存画像</button>
+              </section>
+
+              <section class="ai-block">
+                <div class="ai-block-head"><span>备忘录</span><small id="memoCount">0 条</small></div>
+                <div class="memo-list" id="memoList"></div>
+                <div class="ai-inline memo-add">
+                  <label>标题<input id="memoTitle" type="text" placeholder="要做什么"></label>
+                  <label>到期<input id="memoDue" type="datetime-local"></label>
+                  <label>优先级<select id="memoPriority"><option value="normal">普通</option><option value="high">重要</option><option value="low">低</option></select></label>
+                  <button class="mini-action" id="addMemo">添加</button>
+                </div>
+              </section>
+
+              <div class="ai-actions">
+                <button class="mini-action" id="triggerInteraction">立即测试一次气泡</button>
+                <span class="ai-shortcut" id="shortcutState">快捷键：检测中</span>
               </div>
             </div>
           </div>

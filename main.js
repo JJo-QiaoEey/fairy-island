@@ -2,7 +2,7 @@
 
 const {
   app, BrowserWindow, ipcMain, screen, Tray, Menu, shell, nativeImage,
-  systemPreferences, nativeTheme,
+  systemPreferences, nativeTheme, globalShortcut,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -10,9 +10,13 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const net = require('node:net');
 const { spawn, execFile } = require('node:child_process');
+const { createStore } = require('./lib/store');
+const weather = require('./lib/weather');
+const persona = require('./lib/persona');
+const { createAi, AiError } = require('./lib/ai');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -36,6 +40,22 @@ const DEFAULTS = {
   reducedMotion: false,
   theme: 'fairy',
   position: null,
+  aiEnabled: false,
+  aiModel: 'deepseek-chat',
+  aiBaseUrl: 'https://api.deepseek.com',
+  interactionEnabled: true,
+  startupWeather: true,
+  frequency: 'standard',
+  customPerDay: 2,
+  customMinGapMin: 90,
+  quietStart: '22:30',
+  quietEnd: '08:00',
+  maxAiCallsPerDay: 5,
+  autoLocate: true,
+  observeForeground: false,
+  includeProfile: true,
+  includeMemos: true,
+  location: null,
 };
 
 const CLI = new Set(process.argv.slice(1));
@@ -65,6 +85,20 @@ function loadConfig() {
       } else {
         config.position = null;
       }
+      if (parsed.location && Number.isFinite(parsed.location.lat) && Number.isFinite(parsed.location.lon)) {
+        config.location = {
+          city: String(parsed.location.city || '').slice(0, 40),
+          region: String(parsed.location.region || '').slice(0, 60),
+          country: String(parsed.location.country || '').slice(0, 60),
+          lat: Number(parsed.location.lat),
+          lon: Number(parsed.location.lon),
+          timezone: String(parsed.location.timezone || '').slice(0, 60),
+          source: String(parsed.location.source || '').slice(0, 30),
+          at: Number(parsed.location.at) || Date.now(),
+        };
+      } else {
+        config.location = null;
+      }
     }
   } catch (error) {
     log(`config load failed: ${error.message}`);
@@ -83,7 +117,23 @@ function saveConfig() {
   }
 }
 
+function sanitizeConfig() {
+  if (!['fairy', 'system', 'light', 'violet'].includes(config.theme)) config.theme = 'fairy';
+  if (!['off', 'low', 'standard', 'high', 'custom'].includes(config.frequency)) config.frequency = 'standard';
+  if (!/^\d{2}:\d{2}$/.test(config.quietStart)) config.quietStart = '22:30';
+  if (!/^\d{2}:\d{2}$/.test(config.quietEnd)) config.quietEnd = '08:00';
+  config.customPerDay = Math.max(1, Math.min(5, Number(config.customPerDay) || 2));
+  config.customMinGapMin = Math.max(30, Math.min(240, Number(config.customMinGapMin) || 90));
+  config.maxAiCallsPerDay = Math.max(1, Math.min(20, Number(config.maxAiCallsPerDay) || 5));
+  config.aiModel = String(config.aiModel || 'deepseek-chat').slice(0, 80);
+  config.aiBaseUrl = String(config.aiBaseUrl || 'https://api.deepseek.com').slice(0, 300);
+  for (const key of ['aiEnabled', 'interactionEnabled', 'startupWeather', 'autoLocate', 'observeForeground', 'includeProfile', 'includeMemos']) {
+    config[key] = Boolean(config[key]);
+  }
+}
+
 let config = loadConfig();
+sanitizeConfig();
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -110,10 +160,28 @@ let trayMenu = null;
 let windowMode = 'collapsed';
 
 const WINDOW_MODES = {
-  collapsed: { width: 400, height: 110 },
+  collapsed: { width: 170, height: 76 },
+  bubble: { width: 480, height: 190 },
   boot: { width: 680, height: 390 },
   expanded: { width: 800, height: 660 },
 };
+
+const store = createStore(DATA_DIR);
+const ai = createAi(DATA_DIR);
+let profile = store.loadProfile();
+let memos = store.loadMemos();
+let runtime = store.loadRuntime();
+let shortcutStatus = { registered: false, accelerator: '', error: '' };
+let interactionTimer = null;
+let startupWeatherTimer = null;
+let startupWeatherDueAt = 0;
+let foregroundTimer = null;
+let foregroundContext = null;
+let nextRandomAt = 0;
+let lastBubbleAt = 0;
+let lastForegroundSignature = '';
+let foregroundStartedAt = 0;
+let engineBusy = false;
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -208,6 +276,504 @@ async function recoverCrashedGuard() {
     log(`stale guard recover failed: ${error.message}`);
   }
   deleteMarker();
+}
+
+function todayKey() {
+  return store.localDateKey();
+}
+
+function minutesOfDay(value) {
+  const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function inQuietHours(now = new Date()) {
+  const start = minutesOfDay(config.quietStart);
+  const end = minutesOfDay(config.quietEnd);
+  if (start == null || end == null) return false;
+  const current = now.getHours() * 60 + now.getMinutes();
+  if (start === end) return false;
+  if (start < end) return current >= start && current < end;
+  return current >= start || current < end;
+}
+
+function perDayLimit() {
+  if (config.frequency === 'off') return 0;
+  if (config.frequency === 'low') return 1;
+  if (config.frequency === 'high') return 3;
+  if (config.frequency === 'custom') return Math.max(1, Math.min(5, Number(config.customPerDay) || 2));
+  return 2;
+}
+
+function minGapMs() {
+  if (config.frequency === 'low') return 180 * 60 * 1000;
+  if (config.frequency === 'high') return 60 * 60 * 1000;
+  if (config.frequency === 'custom') return Math.max(30, Number(config.customMinGapMin) || 90) * 60 * 1000;
+  return 90 * 60 * 1000;
+}
+
+function resetRuntimeIfNewDay() {
+  const today = todayKey();
+  if (runtime.date !== today) {
+    runtime.date = today;
+    runtime.randomCount = 0;
+    runtime.aiCalls = 0;
+    runtime.lastRandomAt = 0;
+    runtime.lastForeground = [];
+    store.saveRuntime(runtime);
+  }
+}
+
+function saveRuntime() {
+  store.saveRuntime(runtime);
+}
+
+function syncProfileCity(city) {
+  if (!city) return;
+  if (profile.city) return;
+  profile = store.saveProfile({ ...profile, city });
+}
+
+async function localizeLocation(location) {
+  if (!location || !/^[A-Za-z]/.test(location.city) || !/china|cn/i.test(location.country || '')) {
+    return location;
+  }
+  const localized = await weather.geocodeCity(location.city);
+  if (!localized) return location;
+  return {
+    ...location,
+    ...localized,
+    source: location.source || 'ip',
+    at: Date.now(),
+  };
+}
+
+async function resolveLocation(force = false) {
+  const cached = config.location;
+  const cacheAge = cached && cached.at ? Date.now() - cached.at : Number.MAX_SAFE_INTEGER;
+  if (!force && cached && Number.isFinite(cached.lat) && Number.isFinite(cached.lon) && cacheAge < 24 * 60 * 60 * 1000) {
+    const localized = await localizeLocation(cached);
+    if (localized !== cached) {
+      config.location = localized;
+      saveConfig();
+    }
+    weather.setLocation(localized);
+    return localized;
+  }
+  if (!config.autoLocate) {
+    if (cached) { weather.setLocation(cached); return cached; }
+    if (profile.city) return setLocationFromCity(profile.city);
+    return null;
+  }
+  const located = await weather.locateByIp();
+  if (located) {
+    let resolved = located;
+    if (/^[A-Za-z]/.test(located.city) && /china|cn/i.test(located.country || '')) {
+      const localized = await weather.geocodeCity(located.city);
+      if (localized) resolved = { ...located, ...localized, source: located.source };
+    }
+    config.location = { ...resolved, at: Date.now() };
+    syncProfileCity(resolved.city);
+    weather.setLocation(config.location);
+    saveConfig();
+    send('interaction:state', getInteractionState());
+    return config.location;
+  }
+  if (profile.city) {
+    const fromCity = await setLocationFromCity(profile.city);
+    if (fromCity) return fromCity;
+  }
+  if (cached) {
+    weather.setLocation(cached);
+    return cached;
+  }
+  return null;
+}
+
+async function setLocationFromCity(city) {
+  const found = await weather.geocodeCity(city);
+  if (!found) return null;
+  config.location = { ...found, at: Date.now() };
+  profile = store.saveProfile({ ...profile, city: found.city });
+  weather.setLocation(config.location);
+  saveConfig();
+  send('interaction:state', getInteractionState());
+  return config.location;
+}
+
+async function weatherForContext(location, allowNetwork = true) {
+  if (!location || !Number.isFinite(location.lat) || !Number.isFinite(location.lon)) return null;
+  if (!allowNetwork) return null;
+  try {
+    return await weather.getWeather(location.lat, location.lon);
+  } catch (error) {
+    log(`weather failed: ${error.message}`);
+    return null;
+  }
+}
+
+function memoTime(memo) {
+  const value = Date.parse(memo && memo.due);
+  return Number.isFinite(value) ? value : null;
+}
+
+function relevantMemos(kind, now = new Date(), limit = 3) {
+  const nowMs = now.getTime();
+  const dueSoon = [];
+  const upcoming = [];
+  for (const memo of memos) {
+    if (!memo || memo.done || !memo.title) continue;
+    const when = memoTime(memo);
+    if (when == null) continue;
+    if (when <= nowMs + 24 * 60 * 60 * 1000) {
+      const score = memo.priority === 'high' ? 0 : memo.priority === 'low' ? 2 : 1;
+      (when <= nowMs + 15 * 60 * 1000 ? dueSoon : upcoming).push({ memo, when, score });
+    }
+  }
+  const pool = kind === 'memo' ? [...dueSoon, ...upcoming] : [...dueSoon, ...upcoming];
+  pool.sort((a, b) => a.score - b.score || a.when - b.when);
+  return pool.slice(0, limit).map((item) => item.memo);
+}
+
+function dueMemo(now = new Date()) {
+  const nowMs = now.getTime();
+  for (const memo of memos) {
+    if (!memo || memo.done || !memo.title) continue;
+    const when = memoTime(memo);
+    if (when == null) continue;
+    if (when > nowMs + 15 * 60 * 1000) continue;
+    const reminded = Date.parse(memo.remindedAt || '');
+    if (Number.isFinite(reminded) && nowMs - reminded < 6 * 60 * 60 * 1000) continue;
+    return memo;
+  }
+  return null;
+}
+
+function friendlyForeground(processName, title) {
+  const map = {
+    msedge: '浏览器',
+    chrome: '浏览器',
+    firefox: '浏览器',
+    code: 'VS Code',
+    winword: 'Word',
+    excel: 'Excel',
+    powerpnt: 'PowerPoint',
+    notepad: '记事本',
+    explorer: '文件资源管理器',
+    steam: 'Steam',
+    qq: 'QQ',
+    wechat: '微信',
+    weixin: '微信',
+    doubao: '豆包',
+    hyp: '米哈游启动器',
+  };
+  const key = String(processName || '').toLowerCase().replace(/\.exe$/, '');
+  const app = map[key] || String(processName || '').replace(/\.exe$/i, '') || '当前应用';
+  let cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  cleanTitle = cleanTitle
+    .replace(/\s*[-–—]\s*(Microsoft\s*)?Edge\s*$/i, '')
+    .replace(/\s*[-–—]\s*Google Chrome\s*$/i, '')
+    .replace(/\s*[-–—]\s*Visual Studio Code\s*$/i, '')
+    .trim()
+    .slice(0, 80);
+  return { app, title: cleanTitle };
+}
+
+function isSensitiveTitle(title) {
+  return /银行|支付|密码|登录|验证码|身份证|工资|私密|隐私|网银|转账/i.test(String(title || ''));
+}
+
+function getInteractionState() {
+  return {
+    randomCount: runtime.randomCount,
+    perDay: perDayLimit(),
+    minGapMin: Math.round(minGapMs() / 60000),
+    lastRandomAt: runtime.lastRandomAt || 0,
+    lastBubbleAt,
+    aiCalls: runtime.aiCalls,
+    maxAiCalls: config.maxAiCallsPerDay,
+    shortcut: shortcutStatus,
+    ai: {
+      hasKey: ai.hasStoredKey(),
+      maskedKey: ai.maskedKey(),
+      enabled: config.aiEnabled,
+    },
+    lastForeground: runtime.lastForeground.slice(-3),
+  };
+}
+
+async function generateInteractionText(kind, context) {
+  const built = persona.buildContext({
+    kind,
+    now: context.now,
+    location: context.location,
+    weather: context.weather,
+    profile,
+    memos: context.memos,
+    foreground: context.foreground,
+    recentLines: runtime.recentLines,
+    includeProfile: config.includeProfile,
+    includeMemos: config.includeMemos,
+  });
+  let text = built.template;
+  let source = 'template';
+  if (config.aiEnabled && ai.hasStoredKey() && runtime.aiCalls < config.maxAiCallsPerDay) {
+    try {
+      const raw = await ai.generate({ system: built.system, user: built.user }, config);
+      const clean = persona.sanitizeAiText(raw);
+      if (clean.length >= 4) {
+        text = clean;
+        source = 'ai';
+        runtime.aiCalls += 1;
+        saveRuntime();
+      }
+    } catch (error) {
+      log(`ai interaction failed: ${error.code || error.message}`);
+    }
+  }
+  return { text, source, built };
+}
+
+function showInteraction(text, kind) {
+  if (!win || win.isDestroyed() || !text) return;
+  lastBubbleAt = Date.now();
+  runtime.lastBubbleAt = lastBubbleAt;
+  runtime.recentLines.push(text);
+  runtime.recentLines = runtime.recentLines.slice(-16);
+  saveRuntime();
+  win.showInactive();
+  send('interaction:show', { text, kind, at: lastBubbleAt });
+}
+
+async function triggerInteraction(kind, options = {}) {
+  if (engineBusy) return { ok: false, error: '互动正在生成中' };
+  engineBusy = true;
+  try {
+    resetRuntimeIfNewDay();
+    const now = options.now || new Date();
+    let location = options.location || null;
+    if (!location && (kind === 'startup' || kind === 'random' || kind === 'weather')) {
+      location = await resolveLocation(false);
+    }
+    let currentWeather = options.weather || null;
+    if (!currentWeather && (kind === 'startup' || kind === 'random' || kind === 'weather')) {
+      currentWeather = await weatherForContext(location, true);
+    }
+    let selectedMemos = options.memos;
+    if (!selectedMemos) {
+      selectedMemos = kind === 'memo'
+        ? (options.memo ? [options.memo] : relevantMemos('memo', now, 1))
+        : relevantMemos('random', now, 2);
+    }
+    const foreground = options.foreground || (config.observeForeground ? foregroundContext : null);
+    const generated = await generateInteractionText(kind, {
+      now,
+      location,
+      weather: currentWeather,
+      memos: selectedMemos,
+      foreground,
+    });
+    showInteraction(generated.text, kind);
+    return {
+      ok: true,
+      text: generated.text,
+      source: generated.source,
+      kind,
+      weather: currentWeather,
+      location,
+      state: getInteractionState(),
+    };
+  } catch (error) {
+    log(`interaction failed: ${error.message}`);
+    return { ok: false, error: error.message };
+  } finally {
+    engineBusy = false;
+  }
+}
+
+async function deliverStartupWeather() {
+  if (!config.startupWeather) return;
+  const today = todayKey();
+  if (runtime.weatherDate === today) return;
+  runtime.weatherDate = today;
+  saveRuntime();
+  const location = await resolveLocation(false);
+  const currentWeather = await weatherForContext(location, true);
+  await triggerInteraction('startup', { location, weather: currentWeather, now: new Date() });
+}
+
+function scheduleStartupWeather() {
+  if (!config.startupWeather) {
+    clearTimeout(startupWeatherTimer);
+    startupWeatherTimer = null;
+    startupWeatherDueAt = 0;
+    return;
+  }
+  if (runtime.weatherDate === todayKey()) return;
+  // Do not push the five-minute target every time an unrelated setting changes.
+  if (startupWeatherTimer && startupWeatherDueAt > Date.now()) return;
+  clearTimeout(startupWeatherTimer);
+  const uptime = os.uptime();
+  const delay = uptime < 900
+    ? Math.max(1200, (300 - uptime) * 1000)
+    : 5 * 60 * 1000;
+  startupWeatherDueAt = Date.now() + delay;
+  startupWeatherTimer = setTimeout(() => {
+    startupWeatherTimer = null;
+    startupWeatherDueAt = 0;
+    deliverStartupWeather().catch((error) => log(`startup weather failed: ${error.message}`));
+  }, delay);
+}
+
+function scheduleNextRandom() {
+  const gap = minGapMs();
+  const jitter = (25 + Math.random() * 50) * 60 * 1000;
+  nextRandomAt = Date.now() + Math.max(gap, jitter);
+}
+
+async function tickInteractions() {
+  resetRuntimeIfNewDay();
+  if (!config.interactionEnabled) return;
+  if (config.observeForeground && !foregroundTimer) startForegroundWatcher();
+  if (!config.observeForeground && foregroundTimer) stopForegroundWatcher();
+
+  const now = new Date();
+  if (inQuietHours(now)) return;
+
+  const memo = dueMemo(now);
+  if (memo && Date.now() - lastBubbleAt > 8 * 60 * 1000) {
+    const result = await triggerInteraction('memo', { memo, now });
+    if (result.ok) {
+      memo.remindedAt = new Date().toISOString();
+      memos = store.saveMemos(memos);
+    }
+    return;
+  }
+
+  if (perDayLimit() === 0) return;
+  if (runtime.randomCount >= perDayLimit()) return;
+  if (Date.now() - runtime.lastRandomAt < minGapMs()) return;
+  if (Date.now() < nextRandomAt) return;
+  if (Date.now() - lastBubbleAt < 8 * 60 * 1000) return;
+
+  const result = await triggerInteraction('random', { now });
+  if (result.ok) {
+    runtime.randomCount += 1;
+    runtime.lastRandomAt = Date.now();
+    saveRuntime();
+    scheduleNextRandom();
+    send('interaction:state', getInteractionState());
+  } else {
+    nextRandomAt = Date.now() + 15 * 60 * 1000;
+  }
+}
+
+function stopForegroundWatcher() {
+  clearInterval(foregroundTimer);
+  foregroundTimer = null;
+  foregroundContext = null;
+  lastForegroundSignature = '';
+  foregroundStartedAt = 0;
+}
+
+async function pollForeground() {
+  if (!config.observeForeground || !win || win.isDestroyed()) return;
+  try {
+    const info = await runHelper(['foreground'], 2500);
+    if (!info || !info.ok) return;
+    if (String(info.process || '').toLowerCase().startsWith('fairyisland')) return;
+    if (String(info.title || '') === 'Fairy Island') return;
+    if (isSensitiveTitle(info.title)) return;
+    const friendly = friendlyForeground(info.process, info.title);
+    const signature = `${info.process}|${info.title}`;
+    if (signature === lastForegroundSignature) return;
+    lastForegroundSignature = signature;
+    foregroundContext = { ...friendly, at: Date.now() };
+    runtime.lastForeground.push({ ...foregroundContext });
+    runtime.lastForeground = runtime.lastForeground.slice(-8);
+    saveRuntime();
+    send('interaction:state', getInteractionState());
+
+    const now = Date.now();
+    if (
+      config.interactionEnabled
+      && !inQuietHours(new Date())
+      && runtime.randomCount < perDayLimit()
+      && now - foregroundStartedAt > 10 * 60 * 1000
+      && now - lastBubbleAt > 30 * 60 * 1000
+      && now - runtime.lastRandomAt > 10 * 60 * 1000
+    ) {
+      const result = await triggerInteraction('foreground', { foreground: foregroundContext });
+      if (result.ok) {
+        runtime.randomCount += 1;
+        runtime.lastRandomAt = now;
+        saveRuntime();
+        scheduleNextRandom();
+        send('interaction:state', getInteractionState());
+      }
+    }
+  } catch (error) {
+    log(`foreground poll failed: ${error.message}`);
+  }
+}
+
+function startForegroundWatcher() {
+  if (!config.observeForeground) {
+    stopForegroundWatcher();
+    return;
+  }
+  if (foregroundTimer) return;
+  foregroundStartedAt = Date.now();
+  foregroundTimer = setInterval(() => pollForeground().catch(() => {}), 5000);
+  pollForeground().catch(() => {});
+}
+
+function refreshInteractionEngine() {
+  startForegroundWatcher();
+  scheduleNextRandom();
+}
+
+function startInteractionEngine() {
+  clearInterval(interactionTimer);
+  interactionTimer = setInterval(() => tickInteractions().catch((error) => log(`interaction tick: ${error.message}`)), 60 * 1000);
+  setTimeout(() => tickInteractions().catch(() => {}), 3000);
+  scheduleStartupWeather();
+  refreshInteractionEngine();
+}
+
+function stopInteractionEngine() {
+  clearInterval(interactionTimer);
+  clearTimeout(startupWeatherTimer);
+  stopForegroundWatcher();
+  interactionTimer = null;
+  startupWeatherTimer = null;
+  startupWeatherDueAt = 0;
+}
+
+function registerFairyShortcut() {
+  const candidates = ['Control+Alt+`', 'Control+Shift+Alt+F'];
+  for (const accelerator of candidates) {
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        if (!win) return;
+        win.show();
+        win.focus();
+        send('island:toggle');
+      });
+      if (ok) {
+        shortcutStatus = { registered: true, accelerator, error: '' };
+        log(`shortcut registered: ${accelerator}`);
+        send('interaction:state', getInteractionState());
+        return true;
+      }
+    } catch (error) {
+      log(`shortcut failed: ${accelerator} ${error.message}`);
+    }
+  }
+  shortcutStatus = { registered: false, accelerator: '', error: '快捷键被占用，请在设置中查看' };
+  send('interaction:state', getInteractionState());
+  return false;
 }
 
 async function startTaskbarGuard() {
@@ -907,6 +1473,83 @@ function handleAction(name, payload) {
       return shell.openExternal('ms-settings:apps-volume').then(() => ({ ok: true }));
     case 'config.refresh':
       return Promise.resolve({ ok: true, config: publicConfig(), state: helperInfo });
+    case 'ai.status':
+      return Promise.resolve({
+        ok: true,
+        hasKey: ai.hasStoredKey(),
+        maskedKey: ai.maskedKey(),
+        enabled: config.aiEnabled,
+        model: config.aiModel,
+      });
+    case 'ai.saveKey':
+      ai.saveKey(payload && payload.key);
+      config.aiEnabled = true;
+      saveConfig();
+      send('config:changed', publicConfig());
+      send('interaction:state', getInteractionState());
+      return Promise.resolve({ ok: true, hasKey: true, maskedKey: ai.maskedKey() });
+    case 'ai.clearKey':
+      ai.clearKey();
+      config.aiEnabled = false;
+      saveConfig();
+      send('config:changed', publicConfig());
+      send('interaction:state', getInteractionState());
+      return Promise.resolve({ ok: true, hasKey: false });
+    case 'ai.testKey':
+      return ai.test(config).then((text) => ({ ok: true, text })).catch((error) => ({
+        ok: false,
+        error: error.message,
+        code: error.code || 'AI_ERROR',
+      }));
+    case 'profile.get':
+      return Promise.resolve({ ok: true, profile });
+    case 'profile.save':
+      profile = store.saveProfile(payload && payload.profile);
+      if (profile.city) {
+        // A manual city is only used when there is no explicit location yet.
+        if (!config.location) {
+          setLocationFromCity(profile.city).catch(() => {});
+        }
+      }
+      send('interaction:state', getInteractionState());
+      return Promise.resolve({ ok: true, profile });
+    case 'memos.list':
+      return Promise.resolve({ ok: true, memos });
+    case 'memos.save':
+      memos = store.saveMemos(payload && payload.memos);
+      send('interaction:state', getInteractionState());
+      return Promise.resolve({ ok: true, memos });
+    case 'memos.add': {
+      const memo = payload && payload.memo ? payload.memo : {};
+      const created = store.sanitizeMemos([{ ...memo, id: `memo-${Date.now()}` }])[0];
+      if (!created) return Promise.reject(new Error('备忘录标题为空'));
+      memos = store.saveMemos([...memos, created]);
+      return Promise.resolve({ ok: true, memos, created });
+    }
+    case 'memos.toggle': {
+      const id = String(payload && payload.id || '');
+      memos = store.saveMemos(memos.map((memo) => (memo.id === id ? { ...memo, done: !memo.done } : memo)));
+      return Promise.resolve({ ok: true, memos });
+    }
+    case 'memos.delete': {
+      const id = String(payload && payload.id || '');
+      memos = store.saveMemos(memos.filter((memo) => memo.id !== id));
+      return Promise.resolve({ ok: true, memos });
+    }
+    case 'location.locate':
+      return (async () => {
+        const city = payload && payload.city ? String(payload.city).trim() : '';
+        const location = city ? await setLocationFromCity(city) : await resolveLocation(true);
+        if (!location) return { ok: false, error: '定位失败；请手动填写城市' };
+        return { ok: true, location, profile, state: getInteractionState() };
+      })();
+    case 'interaction.state':
+      return Promise.resolve({ ok: true, state: getInteractionState() });
+    case 'interaction.trigger':
+      return triggerInteraction(payload && payload.kind ? String(payload.kind) : 'random', {
+        now: new Date(),
+        manual: true,
+      }).then((result) => ({ ...result, state: getInteractionState() }));
     case 'app.restart':
       return restartApp().then(() => ({ ok: true }));
     case 'window.resetPosition':
@@ -942,6 +1585,15 @@ ipcMain.handle('bootstrap', async () => {
     userData: DATA_DIR,
     systemAccent: accent,
     systemDark: nativeTheme.shouldUseDarkColors,
+    profile,
+    memos,
+    shortcut: shortcutStatus,
+    ai: {
+      hasKey: ai.hasStoredKey(),
+      maskedKey: ai.maskedKey(),
+      enabled: config.aiEnabled,
+    },
+    interaction: getInteractionState(),
   };
 });
 
@@ -973,16 +1625,39 @@ ipcMain.handle('config:update', async (_event, patch) => {
     send('config:changed', publicConfig());
     return { ok: true, config: publicConfig() };
   }
-  for (const key of ['bootAnimation', 'showSeconds', 'hoverPreview', 'reducedMotion']) {
+  for (const key of [
+    'bootAnimation', 'showSeconds', 'hoverPreview', 'reducedMotion',
+    'aiEnabled', 'interactionEnabled', 'startupWeather', 'autoLocate',
+    'observeForeground', 'includeProfile', 'includeMemos',
+  ]) {
     if (key in source) config[key] = Boolean(source[key]);
   }
   if (typeof source.theme === 'string' && ['fairy', 'system', 'light', 'violet'].includes(source.theme)) {
     config.theme = source.theme;
   }
+  if (typeof source.frequency === 'string' && ['off', 'low', 'standard', 'high', 'custom'].includes(source.frequency)) {
+    config.frequency = source.frequency;
+    nextRandomAt = 0;
+  }
+  if ('customPerDay' in source) config.customPerDay = Math.max(1, Math.min(5, Number(source.customPerDay) || 2));
+  if ('customMinGapMin' in source) config.customMinGapMin = Math.max(30, Math.min(240, Number(source.customMinGapMin) || 90));
+  if ('maxAiCallsPerDay' in source) config.maxAiCallsPerDay = Math.max(1, Math.min(20, Number(source.maxAiCallsPerDay) || 5));
+  if (typeof source.quietStart === 'string' && /^\d{2}:\d{2}$/.test(source.quietStart)) config.quietStart = source.quietStart;
+  if (typeof source.quietEnd === 'string' && /^\d{2}:\d{2}$/.test(source.quietEnd)) config.quietEnd = source.quietEnd;
+  if (typeof source.aiModel === 'string' && source.aiModel.trim()) config.aiModel = source.aiModel.trim().slice(0, 80);
+  if (typeof source.aiBaseUrl === 'string' && source.aiBaseUrl.trim()) config.aiBaseUrl = source.aiBaseUrl.trim().slice(0, 300);
+  if ('observeForeground' in source && !source.observeForeground) {
+    runtime.lastForeground = [];
+    saveRuntime();
+  }
+  sanitizeConfig();
   saveConfig();
+  refreshInteractionEngine();
+  scheduleStartupWeather();
   rebuildTrayMenu();
   send('config:changed', publicConfig());
-  return { ok: true, config: publicConfig() };
+  send('interaction:state', getInteractionState());
+  return { ok: true, config: publicConfig(), state: getInteractionState() };
 });
 
 ipcMain.on('window:ignore', (_event, ignore) => {
@@ -1038,6 +1713,8 @@ app.whenReady().then(async () => {
   await recoverCrashedGuard();
   createWindow();
   createTray();
+  registerFairyShortcut();
+  startInteractionEngine();
 
   if (config.autoLaunch && app.isPackaged && !getAutoLaunch()) {
     setAutoLaunch(true);
@@ -1068,6 +1745,8 @@ app.on('before-quit', (event) => {
   quitting = true;
   (async () => {
     try {
+      stopInteractionEngine();
+      globalShortcut.unregisterAll();
       await stopTaskbarGuard(true);
     } catch (error) {
       log(`quit cleanup failed: ${error.message}`);
@@ -1092,3 +1771,4 @@ process.on('uncaughtException', (error) => {
 process.on('unhandledRejection', (error) => {
   log(`unhandledRejection: ${error && (error.stack || error.message) || error}`);
 });
+

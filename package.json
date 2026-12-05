@@ -1,8 +1,8 @@
 {
   "name": "fairy-island",
   "productName": "Fairy Island",
-  "version": "1.0.0",
-  "description": "Fairy Ⅲ 灵动岛 · Windows 桌面任务栏替代",
+  "version": "1.1.0",
+  "description": "Fairy Ⅲ 灵动岛 · Windows 桌面任务栏替身",
   "main": "main.js",
   "author": "Fairy Island",
   "license": "MIT",

@@ -14,7 +14,7 @@ const appPaths = await packager({
   asar: false,
   prune: true,
   icon: path.join(root, 'assets', 'icon.ico'),
-  appVersion: '1.0.0',
+  appVersion: '1.1.0',
   appCopyright: 'Fairy Island contributors. Fairy / ZZZ belong to miHoYo.',
   electronVersion: '45.5.0',
   ignore: [
@@ -29,7 +29,7 @@ const appPaths = await packager({
   ],
   win32metadata: {
     CompanyName: 'Fairy Island',
-    FileDescription: 'Fairy Ⅲ 灵动岛 · Windows 桌面任务栏替代',
+    FileDescription: 'Fairy Ⅲ 灵动岛 · Windows 桌面任务栏替身',
     OriginalFilename: 'FairyIsland.exe',
     ProductName: 'Fairy Island',
     InternalName: 'FairyIsland',
@@ -37,16 +37,17 @@ const appPaths = await packager({
 });
 
 for (const appPath of appPaths) {
-  const guide = `Fairy Ⅲ 灵动岛
+  const guide = `Fairy Ⅲ 灵动岛 v1.1.0
 ================
 
 1. 双击 FairyIsland.exe 运行。
-2. 约 1 秒后任务栏隐藏，顶部出现灵动岛。
-3. 单按 Win 键：唤出任务栏和开始菜单；再按 Win、按 Esc 或点击桌面空白处收起。
-4. 单击灵动岛：展开控制面板；按 Esc 收起。
-5. 按住收缩态的眼徽或时间：拖动灵动岛；设置里有“复位位置”。
-6. 设置里可切换 Fairy / 系统 / 白昼 / 紫夜 四套完整配色。
-7. 程序目录下 data\\ 保存设置与缓存；删除可恢复默认。
+2. 约 1 秒后任务栏隐藏，顶部出现只显示时间的灵动岛。
+3. 单击时间，或按 Ctrl+Alt+反引号 展开面板；Esc 收起。
+4. 单按 Win：唤出任务栏和开始菜单；再按 Win、按 Esc 或点击桌面空白处收起。
+5. 按住收缩态左侧拖动点：移动灵动岛；设置里有“复位位置”。
+6. 设置 → AI 与互动：可填 DeepSeek Key、调整互动频率、开关前台感知、编辑画像与备忘录。
+7. 程序目录下 data\\ 保存设置、画像、备忘录、运行状态与 Chromium 缓存；删除可恢复默认。
+8. 设置里可切换 Fairy / 系统 / 白昼 / 紫夜 四套完整配色。
 
 退出请在“灵动岛 → 设置 → 退出并恢复任务栏”。
 如果任务栏意外保持隐藏，执行 bin\\FairyIsland.Shell.exe restore。

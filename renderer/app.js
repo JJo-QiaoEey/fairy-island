@@ -92,6 +92,15 @@ const state = {
   defaultStatus: 'Fairy 在线',
   systemAccent: '',
   systemDark: true,
+  bubble: false,
+  bubbleTimer: null,
+  bubbleHover: false,
+  pendingBubble: null,
+  profile: null,
+  memos: [],
+  ai: { hasKey: false, maskedKey: '', enabled: false },
+  shortcut: { registered: false, accelerator: '', error: '' },
+  interaction: null,
 };
 
 const eyes = {};
@@ -130,7 +139,7 @@ function renderEyes() {
 }
 
 function visibleEyes() {
-  return ['mini', 'hero'].map((role) => eyes[role]).filter(Boolean);
+  return ['bubble', 'hero'].map((role) => eyes[role]).filter(Boolean);
 }
 
 function idEyes() {
@@ -590,8 +599,63 @@ function showToast(message, isError = false) {
   }, isError ? 3200 : 2200);
 }
 
+function bubbleKicker(kind) {
+  if (kind === 'weather' || kind === 'startup') return 'FAIRY Ⅲ · WEATHER LINK';
+  if (kind === 'memo') return 'FAIRY Ⅲ · MEMO ALERT';
+  if (kind === 'foreground') return 'FAIRY Ⅲ · DESKTOP WATCH';
+  return 'FAIRY Ⅲ · INTERACTION';
+}
+
+function scheduleBubbleHide() {
+  clearTimeout(state.bubbleTimer);
+  state.bubbleTimer = setTimeout(() => {
+    if (!state.bubbleHover) hideBubble(true);
+  }, 9000);
+}
+
+function showBubble(text, kind = 'random') {
+  if (!text) return;
+  if (state.boot) {
+    state.pendingBubble = { text, kind };
+    return;
+  }
+  if (state.expanded) {
+    const greeting = $('#greeting');
+    if (greeting) greeting.textContent = text;
+    setMood('done', 1200);
+    return;
+  }
+  state.bubble = true;
+  state.pendingBubble = null;
+  island.dataset.bubble = 'true';
+  island.dataset.expanded = 'false';
+  island.dataset.hoverPreview = 'false';
+  const textNode = $('#bubbleText');
+  if (textNode) textNode.textContent = text;
+  const kicker = $('.bubble-kicker');
+  if (kicker) kicker.textContent = bubbleKicker(kind);
+  window.fairy.setMode('bubble');
+  window.fairy.showWindow();
+  setMood('done', 1100);
+  scheduleBubbleHide();
+}
+
+function hideBubble(returnToCompact = true) {
+  clearTimeout(state.bubbleTimer);
+  state.bubbleTimer = null;
+  state.bubble = false;
+  state.bubbleHover = false;
+  if (island) island.dataset.bubble = 'false';
+  if (returnToCompact && !state.expanded && !state.boot) {
+    setTimeout(() => {
+      if (!state.expanded && !state.boot && !state.bubble) window.fairy.setMode('collapsed');
+    }, 430);
+  }
+}
+
 function setExpanded(expanded) {
   state.expanded = Boolean(expanded);
+  if (state.expanded) hideBubble(false);
   if (state.expanded && !state.boot) window.fairy.setMode('expanded');
   island.dataset.expanded = state.expanded ? 'true' : 'false';
   if (state.expanded) {
@@ -607,9 +671,9 @@ function setExpanded(expanded) {
     state.hoverStatus = false;
     updateMiniStatus();
     window.fairy.setIgnoreMouse(false);
-    if (!state.boot) {
+    if (!state.boot && !state.bubble) {
       setTimeout(() => {
-        if (!state.expanded && !state.boot) window.fairy.setMode('collapsed');
+        if (!state.expanded && !state.boot && !state.bubble) window.fairy.setMode('collapsed');
       }, 470);
     }
   }
@@ -621,8 +685,10 @@ function setView(view) {
   $('#homeView').hidden = view !== 'home';
   $('#appsView').hidden = view !== 'apps';
   $('#settingsView').hidden = view !== 'settings';
+  $('#aiView').hidden = view !== 'ai';
   if (view === 'apps' && !state.appsLoaded) loadAllApps();
   if (view === 'settings') syncSettings();
+  if (view === 'ai') loadAiView();
 }
 
 function syncSettings() {
@@ -647,6 +713,7 @@ function applyConfig(config) {
   applyTheme(state.config.theme);
   syncSettings();
   updateMiniStatus();
+  if (state.view === 'ai') fillAiFields();
   const dataPath = $('#dataPath');
   if (dataPath && state.userData) dataPath.textContent = state.userData;
 }
@@ -697,6 +764,125 @@ async function loadWindows() {
   }
 }
 
+function frequencyLabel(value = state.config.frequency) {
+  return {
+    off: '关闭',
+    low: '低频',
+    standard: '标准',
+    high: '高频',
+    custom: '自定义',
+  }[value] || '标准';
+}
+
+function updateInteractionStatus() {
+  const node = $('#interactionState');
+  if (node) {
+    const info = state.interaction || {};
+    const perDay = Number.isFinite(info.perDay) ? info.perDay : (state.config.frequency === 'off' ? 0 : 2);
+    node.textContent = `${frequencyLabel()} · ${perDay} 次/天`;
+  }
+  const shortcut = $('#shortcutState');
+  if (shortcut) {
+    const info = state.shortcut || {};
+    if (info.registered) shortcut.textContent = `快捷键：${info.accelerator}`;
+    else shortcut.textContent = info.error ? `快捷键：${info.error}` : '快捷键：未注册';
+  }
+}
+
+function updateAiKeyState() {
+  const node = $('#aiKeyState');
+  if (!node) return;
+  if (state.ai && state.ai.hasKey) {
+    node.textContent = `已保存 ${state.ai.maskedKey || ''}`;
+  } else {
+    node.textContent = '未配置 Key';
+  }
+  const location = state.config.location;
+  const locNode = $('#locationState');
+  if (locNode) {
+    locNode.textContent = location && location.city
+      ? `${location.city}${location.region ? ' · ' + location.region : ''}`
+      : '未定位';
+  }
+}
+
+function fillAiFields() {
+  const profile = state.profile || {};
+  const set = (id, value) => {
+    const node = $(`#${id}`);
+    if (node && document.activeElement !== node) node.value = value == null ? '' : value;
+  };
+  set('cityInput', (state.config.location && state.config.location.city) || profile.city || '');
+  set('customPerDay', state.config.customPerDay || 2);
+  set('customMinGap', state.config.customMinGapMin || 90);
+  set('quietStart', state.config.quietStart || '22:30');
+  set('quietEnd', state.config.quietEnd || '08:00');
+  set('profileAddress', profile.address || '主人');
+  set('workStart', profile.workStart || '09:00');
+  set('workEnd', profile.workEnd || '18:00');
+  set('profileNotes', profile.notes || '');
+  $$('.freq-choice').forEach((button) => {
+    button.setAttribute('aria-pressed', button.dataset.frequency === (state.config.frequency || 'standard') ? 'true' : 'false');
+  });
+  updateAiKeyState();
+  updateInteractionStatus();
+}
+
+function renderMemos() {
+  const list = $('#memoList');
+  const count = $('#memoCount');
+  if (!list) return;
+  if (count) count.textContent = `${state.memos.filter((memo) => !memo.done).length} 条未完成`;
+  if (!state.memos.length) {
+    list.innerHTML = '<div class="empty-state">还没有备忘录。添加一条，Fairy 会在到期前提醒。</div>';
+    return;
+  }
+  list.innerHTML = state.memos.map((memo) => `
+    <div class="memo-item ${memo.done ? 'is-done' : ''}" data-memo-id="${escapeHtml(memo.id)}">
+      <button class="memo-check" data-memo-toggle="${escapeHtml(memo.id)}" aria-label="${memo.done ? '标为未完成' : '标为完成'}">${memo.done ? '✓' : '○'}</button>
+      <div class="memo-copy">
+        <b>${escapeHtml(memo.title)}</b>
+        <span>${memo.due ? escapeHtml(memo.due.replace('T', ' ')) : '无到期时间'}${memo.priority === 'high' ? ' · 重要' : memo.priority === 'low' ? ' · 低' : ''}</span>
+      </div>
+      <button class="memo-delete" data-memo-delete="${escapeHtml(memo.id)}" aria-label="删除备忘录">×</button>
+    </div>
+  `).join('');
+}
+
+async function loadAiView() {
+  syncSettings();
+  fillAiFields();
+  try {
+    const [profileResult, memoResult, aiResult, stateResult] = await Promise.all([
+      window.fairy.action('profile.get'),
+      window.fairy.action('memos.list'),
+      window.fairy.action('ai.status'),
+      window.fairy.action('interaction.state'),
+    ]);
+    if (profileResult.ok) state.profile = profileResult.profile;
+    if (memoResult.ok) state.memos = memoResult.memos;
+    if (aiResult.ok) state.ai = { ...state.ai, ...aiResult };
+    if (stateResult.ok) state.interaction = stateResult.state;
+    fillAiFields();
+    renderMemos();
+  } catch (error) {
+    showToast(`互动设置读取失败：${error.message}`, true);
+  }
+}
+
+async function saveConfigPatch(patch, toastText = '') {
+  try {
+    const result = await window.fairy.updateConfig(patch);
+    if (!result.ok) throw new Error(result.error || '设置保存失败');
+    applyConfig(result.config);
+    if (toastText) showToast(toastText);
+    return result;
+  } catch (error) {
+    showToast(error.message, true);
+    return null;
+  }
+}
+
 async function executeAction(name, payload = {}, options = {}) {
   const { toast: toastText = '', collapse = true, mood = 'working' } = options;
   setMood(mood);
@@ -742,9 +928,11 @@ function openAllApps() {
 function startBoot() {
   state.boot = true;
   state.expanded = false;
+  hideBubble(false);
   window.fairy.setMode('boot');
   window.fairy.setIgnoreMouse(false);
   island.dataset.expanded = 'false';
+  island.dataset.bubble = 'false';
   island.dataset.boot = 'true';
   const bootEye = eyes.boot;
   if (bootEye) {
@@ -767,10 +955,15 @@ function finishBoot() {
   showToast('Fairy Ⅲ 已就位');
   window.fairy.setIgnoreMouse(false);
   setTimeout(() => {
-    if (!state.expanded && !state.boot) window.fairy.setMode('collapsed');
+    if (!state.expanded && !state.boot && !state.bubble) window.fairy.setMode('collapsed');
     if (!state.expanded) {
       state.hoverStatus = false;
       updateMiniStatus();
+    }
+    if (state.pendingBubble) {
+      const pending = state.pendingBubble;
+      state.pendingBubble = null;
+      setTimeout(() => showBubble(pending.text, pending.kind), 650);
     }
   }, 520);
 }
@@ -875,6 +1068,215 @@ function bindEvents() {
   $('#settingsBack').addEventListener('click', (event) => {
     event.stopPropagation();
     setView('home');
+  });
+
+  $('#openAIView').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('ai');
+  });
+
+  $('#aiBack').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setView('settings');
+  });
+
+  $('#bubbleClose').addEventListener('click', (event) => {
+    event.stopPropagation();
+    hideBubble(true);
+  });
+
+  $('#bubblePanel').addEventListener('click', (event) => {
+    if (event.target.closest('#bubbleClose')) return;
+    event.stopPropagation();
+    setExpanded(true);
+  });
+
+  $('#bubblePanel').addEventListener('mouseenter', () => {
+    state.bubbleHover = true;
+    clearTimeout(state.bubbleTimer);
+  });
+
+  $('#bubblePanel').addEventListener('mouseleave', () => {
+    state.bubbleHover = false;
+    if (state.bubble) scheduleBubbleHide();
+  });
+
+  $$('.freq-choice').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const frequency = button.dataset.frequency;
+      button.setAttribute('aria-pressed', 'true');
+      await saveConfigPatch({ frequency }, `互动频率：${frequencyLabel(frequency)}`);
+      fillAiFields();
+    });
+  });
+
+  for (const id of ['customPerDay', 'customMinGap', 'quietStart', 'quietEnd']) {
+    const node = $(`#${id}`);
+    if (!node) continue;
+    node.addEventListener('change', async () => {
+      const patch = {};
+      if (id === 'customPerDay') patch.customPerDay = Number(node.value);
+      if (id === 'customMinGap') patch.customMinGapMin = Number(node.value);
+      if (id === 'quietStart') patch.quietStart = node.value;
+      if (id === 'quietEnd') patch.quietEnd = node.value;
+      await saveConfigPatch(patch);
+      fillAiFields();
+    });
+  }
+
+  $('#aiSaveKey').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const input = $('#aiKey');
+    const key = input ? input.value.trim() : '';
+    if (!key) { showToast('请先填写 DeepSeek API Key', true); return; }
+    try {
+      const result = await window.fairy.action('ai.saveKey', { key });
+      if (!result.ok) throw new Error(result.error || '保存失败');
+      state.ai = { ...state.ai, hasKey: true, maskedKey: result.maskedKey };
+      if (input) input.value = '';
+      updateAiKeyState();
+      showToast('DeepSeek Key 已加密保存');
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#aiTestKey').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const input = $('#aiKey');
+    const key = input ? input.value.trim() : '';
+    try {
+      if (key) {
+        const saved = await window.fairy.action('ai.saveKey', { key });
+        if (!saved.ok) throw new Error(saved.error || '保存失败');
+        state.ai = { ...state.ai, hasKey: true, maskedKey: saved.maskedKey };
+        if (input) input.value = '';
+        updateAiKeyState();
+      }
+      const result = await window.fairy.action('ai.testKey');
+      if (!result.ok) throw new Error(result.error || '连接失败');
+      showToast(`DeepSeek 连接成功：${String(result.text || 'OK').slice(0, 30)}`);
+    } catch (error) {
+      showToast(`DeepSeek 连接失败：${error.message}`, true);
+    }
+  });
+
+  $('#aiClearKey').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    try {
+      await window.fairy.action('ai.clearKey');
+      state.ai = { ...state.ai, hasKey: false, maskedKey: '' };
+      updateAiKeyState();
+      showToast('已清除 DeepSeek Key');
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#locateCity').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const node = $('#cityInput');
+    const city = node ? node.value.trim() : '';
+    if (!city) { showToast('请先填写城市', true); return; }
+    try {
+      const result = await window.fairy.action('location.locate', { city });
+      if (!result.ok) throw new Error(result.error || '定位失败');
+      state.config.location = result.location;
+      state.profile = result.profile || state.profile;
+      updateAiKeyState();
+      fillAiFields();
+      showToast(`位置：${result.location.city}`);
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#autoLocate').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    try {
+      const result = await window.fairy.action('location.locate', {});
+      if (!result.ok) throw new Error(result.error || '定位失败');
+      state.config.location = result.location;
+      state.profile = result.profile || state.profile;
+      updateAiKeyState();
+      fillAiFields();
+      showToast(`自动定位：${result.location.city}`);
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#saveProfile').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const profile = {
+      ...(state.profile || {}),
+      address: $('#profileAddress') ? $('#profileAddress').value.trim() : '',
+      city: state.profile && state.profile.city ? state.profile.city : '',
+      workStart: $('#workStart') ? $('#workStart').value : '09:00',
+      workEnd: $('#workEnd') ? $('#workEnd').value : '18:00',
+      notes: $('#profileNotes') ? $('#profileNotes').value.trim() : '',
+    };
+    try {
+      const result = await window.fairy.action('profile.save', { profile });
+      if (!result.ok) throw new Error(result.error || '保存失败');
+      state.profile = result.profile;
+      showToast('用户画像已保存（仅本机）');
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#addMemo').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const title = $('#memoTitle') ? $('#memoTitle').value.trim() : '';
+    if (!title) { showToast('请填写备忘录标题', true); return; }
+    const memo = {
+      title,
+      due: $('#memoDue') ? $('#memoDue').value : '',
+      priority: $('#memoPriority') ? $('#memoPriority').value : 'normal',
+    };
+    try {
+      const result = await window.fairy.action('memos.add', { memo });
+      if (!result.ok) throw new Error(result.error || '添加失败');
+      state.memos = result.memos;
+      if ($('#memoTitle')) $('#memoTitle').value = '';
+      if ($('#memoDue')) $('#memoDue').value = '';
+      renderMemos();
+      showToast('备忘录已添加');
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#memoList').addEventListener('click', async (event) => {
+    const toggle = event.target.closest('[data-memo-toggle]');
+    const remove = event.target.closest('[data-memo-delete]');
+    if (!toggle && !remove) return;
+    event.stopPropagation();
+    try {
+      const result = toggle
+        ? await window.fairy.action('memos.toggle', { id: toggle.dataset.memoToggle })
+        : await window.fairy.action('memos.delete', { id: remove.dataset.memoDelete });
+      if (!result.ok) throw new Error(result.error || '操作失败');
+      state.memos = result.memos;
+      renderMemos();
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+
+  $('#triggerInteraction').addEventListener('click', async (event) => {
+    event.stopPropagation();
+    try {
+      const result = await window.fairy.action('interaction.trigger', { kind: 'random' });
+      if (!result.ok) throw new Error(result.error || '生成失败');
+      if (result.state) state.interaction = result.state;
+      updateInteractionStatus();
+      showToast(result.source === 'ai' ? 'DeepSeek 气泡已生成' : '本地模板气泡已生成');
+    } catch (error) {
+      showToast(error.message, true);
+    }
   });
 
   $('#appsSearch').addEventListener('input', (event) => {
@@ -999,9 +1401,29 @@ function bindEvents() {
   window.fairy.on('island:expand', () => {
     if (!state.expanded) setExpanded(true);
   });
+  window.fairy.on('island:toggle', () => {
+    if (state.boot) {
+      finishBoot();
+      return;
+    }
+    if (state.expanded) setExpanded(false);
+    else setExpanded(true);
+  });
   window.fairy.on('island:view', (view) => {
     if (!state.expanded) setExpanded(true);
     setView(view);
+  });
+  window.fairy.on('interaction:show', (payload) => {
+    if (!payload || !payload.text) return;
+    showBubble(payload.text, payload.kind || 'random');
+  });
+  window.fairy.on('interaction:state', (payload) => {
+    if (!payload) return;
+    state.interaction = payload;
+    if (payload.shortcut) state.shortcut = payload.shortcut;
+    if (payload.ai) state.ai = { ...state.ai, ...payload.ai };
+    updateInteractionStatus();
+    updateAiKeyState();
   });
   window.fairy.on('config:changed', (config) => {
     applyConfig(config);
@@ -1036,7 +1458,15 @@ async function init() {
     state.userData = boot.userData || '';
     state.systemAccent = boot.systemAccent || '';
     state.systemDark = boot.systemDark !== false;
+    state.profile = boot.profile || null;
+    state.memos = boot.memos || [];
+    state.ai = boot.ai || state.ai;
+    state.shortcut = boot.shortcut || state.shortcut;
+    state.interaction = boot.interaction || null;
     applyConfig(boot.config || {});
+    fillAiFields();
+    updateInteractionStatus();
+    updateAiKeyState();
     state.taskbar = boot.taskbar || {};
     updateTaskbar(state.taskbar);
     updateBattery(state.taskbar.battery);
@@ -1056,7 +1486,7 @@ async function init() {
   loadQuickApps();
   scheduleIdle();
   setTimeout(() => {
-    if (!state.expanded && !state.boot) window.fairy.setMode('collapsed');
+    if (!state.expanded && !state.boot && !state.bubble) window.fairy.setMode('collapsed');
   }, 2600);
 }
 
