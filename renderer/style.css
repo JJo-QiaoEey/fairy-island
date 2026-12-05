@@ -65,9 +65,9 @@ input:focus-visible {
 
 #island {
   position: relative;
-  width: 132px;
-  height: 34px;
-  border-radius: 17px;
+  width: 136px;
+  height: 38px;
+  border-radius: 19px;
   overflow: hidden;
   isolation: isolate;
   cursor: pointer;
@@ -118,15 +118,15 @@ input:focus-visible {
 }
 
 #island:not([data-expanded="true"]):not([data-boot="true"])[data-hover-preview="false"]:hover {
-  width: 132px;
+  width: 136px;
 }
 
 #island:not([data-expanded="true"]):not([data-boot="true"]):not([data-bubble="true"]):hover {
-  width: 140px;
-  border-color: rgba(var(--accent-rgb), .34);
+  width: 144px;
+  border-color: rgba(255, 255, 255, .18);
   box-shadow:
-    0 0 26px rgba(var(--accent-rgb), .18),
-    inset 0 1px 0 rgba(255, 255, 255, .09);
+    inset 0 1px 0 rgba(255, 255, 255, .13),
+    inset 0 -1px 0 rgba(0, 0, 0, .5);
 }
 
 #island[data-expanded="true"] {
@@ -198,8 +198,8 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 0 8px;
+  gap: 8px;
+  padding: 0 15px;
   opacity: 1;
   -webkit-app-region: no-drag;
   transition: opacity .16s ease;
@@ -240,12 +240,12 @@ input:focus-visible {
 
 .compact-time {
   height: 100%;
-  padding: 0 2px;
+  padding: 0 1px;
   border: 0;
   background: transparent;
-  color: #f2f7ff;
-  font-family: "Bahnschrift", "Segoe UI Variable Display", sans-serif;
-  font-size: 15.5px;
+  color: #f7f8fb;
+  font-family: "SF Pro Display", "Segoe UI Variable Display", "Bahnschrift", sans-serif;
+  font-size: 17px;
   font-weight: 500;
   line-height: 1;
   letter-spacing: .02em;
@@ -327,10 +327,10 @@ input:focus-visible {
 }
 
 .mini-eye {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  filter: drop-shadow(0 0 9px rgba(86, 190, 255, .58));
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  filter: drop-shadow(0 0 7px rgba(86, 160, 255, .46));
   transform: translateZ(0);
   -webkit-app-region: no-drag;
   cursor: pointer;
@@ -339,9 +339,9 @@ input:focus-visible {
 .mini-eye:active { cursor: pointer; }
 
 .mini-eye.fairy-eye {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
 }
 
 .mini-clock {
@@ -2345,7 +2345,7 @@ body[data-reduced="true"] .fairy-svg #pupil {
 
 .toast {
   position: absolute;
-  top: 44px;
+  top: 48px;
   left: 50%;
   z-index: 20;
   min-width: 180px;
@@ -2893,6 +2893,41 @@ body[data-light="true"] .ai-nav-icon {
   background: rgba(var(--accent-rgb), .07);
   border-color: rgba(var(--accent-rgb), .16);
 }
+
+/* Apple-style compact island: true black glass, neutral rim, no blue outline. */
+body:not([data-light="true"]) #island:not([data-expanded="true"]):not([data-boot="true"]):not([data-bubble="true"]) {
+  background:
+    radial-gradient(100% 130% at 50% -40%, rgba(255, 255, 255, .10), transparent 58%),
+    linear-gradient(180deg, #0c0d10 0%, #020203 52%, #070708 100%);
+  border-color: rgba(255, 255, 255, .13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .14),
+    inset 0 -1px 0 rgba(0, 0, 0, .72);
+}
+
+body:not([data-light="true"]) #island[data-expanded="true"] {
+  background:
+    radial-gradient(110% 120% at 50% -22%, rgba(255, 255, 255, .045), transparent 62%),
+    linear-gradient(180deg, #0b0c0f 0%, #030304 58%, #070708 100%);
+  border-color: rgba(255, 255, 255, .11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .11),
+    inset 0 0 0 1px rgba(0, 0, 0, .28);
+}
+
+body:not([data-light="true"]) #island[data-bubble="true"] {
+  background:
+    radial-gradient(100% 130% at 50% -40%, rgba(255, 255, 255, .08), transparent 58%),
+    linear-gradient(180deg, #0c0d10 0%, #020203 55%, #070708 100%);
+  border-color: rgba(255, 255, 255, .13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .14),
+    inset 0 -1px 0 rgba(0, 0, 0, .72);
+}
+
+#island:not([data-expanded="true"])::before { opacity: 0; }
+#island:not([data-expanded="true"]) .island-scan,
+#island:not([data-expanded="true"]) .island-aura { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

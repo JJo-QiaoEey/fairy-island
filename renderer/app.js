@@ -92,6 +92,7 @@ const state = {
   defaultStatus: 'Fairy 在线',
   systemAccent: '',
   systemDark: true,
+  suppressClickUntil: 0,
   bubble: false,
   bubbleTimer: null,
   bubbleHover: false,
@@ -789,7 +790,7 @@ function updateInteractionStatus() {
   const shortcut = $('#shortcutState');
   if (shortcut) {
     const info = state.shortcut || {};
-    if (info.registered) shortcut.textContent = `快捷键：${info.accelerator}`;
+    if (info.registered) shortcut.textContent = `快捷键：${info.display || info.accelerator}`;
     else shortcut.textContent = info.error ? `快捷键：${info.error}` : '快捷键：未注册';
   }
 }
@@ -1021,6 +1022,7 @@ function finishBoot() {
 }
 
 function openCompactIsland() {
+  if (Date.now() < state.suppressClickUntil) return;
   if (state.boot) {
     finishBoot();
     return;
@@ -1028,8 +1030,22 @@ function openCompactIsland() {
   if (!state.expanded) setExpanded(true);
 }
 
+function finishCompactDrag() {
+  if (!compactDrag) return;
+  const moved = compactDrag.dragging;
+  compactDrag = null;
+  window.fairy.dragEnd();
+  if (moved) state.suppressClickUntil = Date.now() + 260;
+  if (island) island.dataset.dragging = 'false';
+}
+
 function bindEvents() {
   island.addEventListener('click', (event) => {
+    if (Date.now() < state.suppressClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (state.boot) {
       event.preventDefault();
       finishBoot();
@@ -1041,6 +1057,12 @@ function bindEvents() {
     }
   });
 
+  island.addEventListener('mousedown', (event) => {
+    if (event.button !== 0 || state.expanded || state.boot || state.bubble) return;
+    compactDrag = { x: event.screenX, y: event.screenY, dragging: false };
+    window.fairy.dragStart();
+  });
+
   const compactTime = $('#compactTime');
   if (compactTime) {
     compactTime.addEventListener('click', (event) => {
@@ -1049,30 +1071,20 @@ function bindEvents() {
     });
   }
 
-  const compactGrip = $('#compactGrip');
-  if (compactGrip) {
-    compactGrip.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      compactDrag = { x: event.screenX, y: event.screenY };
-      window.fairy.dragStart();
-    });
-    compactGrip.addEventListener('click', (event) => {
-      event.stopPropagation();
-    });
-  }
-
   window.addEventListener('mousemove', (event) => {
     if (!compactDrag) return;
-    window.fairy.dragMove(event.screenX - compactDrag.x, event.screenY - compactDrag.y);
+    const dx = event.screenX - compactDrag.x;
+    const dy = event.screenY - compactDrag.y;
+    if (!compactDrag.dragging) {
+      if (Math.hypot(dx, dy) < 4) return;
+      compactDrag.dragging = true;
+      island.dataset.dragging = 'true';
+    }
+    window.fairy.dragMove(dx, dy);
   });
 
-  window.addEventListener('mouseup', () => {
-    if (!compactDrag) return;
-    compactDrag = null;
-    window.fairy.dragEnd();
-  });
+  window.addEventListener('mouseup', finishCompactDrag);
+  window.addEventListener('blur', finishCompactDrag);
 
   document.addEventListener('click', (event) => {
     if (!state.expanded) return;

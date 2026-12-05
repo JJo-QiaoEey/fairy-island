@@ -16,7 +16,7 @@ const persona = require('./lib/persona');
 const { createAi, AiError } = require('./lib/ai');
 
 const APP_NAME = 'Fairy Island';
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const ROOT = __dirname;
 const HELPER = path.join(ROOT, 'bin', 'FairyIsland.Shell.exe');
 const IS_DEV = !app.isPackaged;
@@ -160,7 +160,7 @@ let trayMenu = null;
 let windowMode = 'collapsed';
 
 const WINDOW_MODES = {
-  collapsed: { width: 190, height: 82 },
+  collapsed: { width: 190, height: 86 },
   bubble: { width: 480, height: 190 },
   boot: { width: 680, height: 390 },
   expanded: { width: 800, height: 660 },
@@ -752,7 +752,8 @@ function stopInteractionEngine() {
 }
 
 function registerFairyShortcut() {
-  const candidates = ['Control+Alt+0', 'Control+Shift+Alt+F'];
+  const candidates = ['Control+Alt+num0', 'Control+Alt+0', 'Control+Alt+Insert', 'Control+Shift+Alt+F'];
+  const registered = [];
   for (const accelerator of candidates) {
     try {
       const ok = globalShortcut.register(accelerator, () => {
@@ -762,16 +763,31 @@ function registerFairyShortcut() {
         send('island:toggle');
       });
       if (ok) {
-        shortcutStatus = { registered: true, accelerator, error: '' };
+        registered.push(accelerator);
         log(`shortcut registered: ${accelerator}`);
-        send('interaction:state', getInteractionState());
-        return true;
       }
     } catch (error) {
       log(`shortcut failed: ${accelerator} ${error.message}`);
     }
   }
-  shortcutStatus = { registered: false, accelerator: '', error: '快捷键被占用，请在设置中查看' };
+  if (registered.length) {
+    shortcutStatus = {
+      registered: true,
+      accelerator: registered.join(' / '),
+      display: 'Ctrl+Alt+0（主键盘/小键盘）',
+      accelerators: registered,
+      error: '',
+    };
+    send('interaction:state', getInteractionState());
+    return true;
+  }
+  shortcutStatus = {
+    registered: false,
+    accelerator: '',
+    display: 'Ctrl+Alt+0',
+    accelerators: [],
+    error: '快捷键被占用，请在设置中查看',
+  };
   send('interaction:state', getInteractionState());
   return false;
 }
