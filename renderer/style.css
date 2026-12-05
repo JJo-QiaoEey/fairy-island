@@ -118,7 +118,7 @@ input:focus-visible {
     inset 0 0 0 1px rgba(0, 0, 0, .12);
 }
 
-#island:not([data-expanded="true"]):not([data-boot="true"])[data-hover-preview="false"]:hover {
+#island:not([data-expanded="true"]):not([data-boot="true"]):not([data-bubble="true"])[data-hover-preview="false"]:hover {
   width: 170px;
 }
 
